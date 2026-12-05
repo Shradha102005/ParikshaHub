@@ -11,6 +11,14 @@ export interface ApplicationServiceConfig {
   redisUrl: string;
   rabbitmqUrl: string;
   rabbitmqExchange: string;
+  jwtSecret: string;
+  jwtExpiresIn: string;
+  minioEndpoint: string;
+  minioAccessKey: string;
+  minioSecretKey: string;
+  minioBucket: string;
+  outboxPollIntervalMs: number;
+  outboxBatchSize: number;
 }
 
 export function loadConfig(): ApplicationServiceConfig {
@@ -24,5 +32,16 @@ export function loadConfig(): ApplicationServiceConfig {
     redisUrl: getEnv('REDIS_URL', 'redis://localhost:6379')!,
     rabbitmqUrl: getEnv('RABBITMQ_URL', 'amqp://pariksha_mq:change_me_rabbitmq_password@localhost:5672/')!,
     rabbitmqExchange: getEnv('RABBITMQ_EXCHANGE', EVENT_EXCHANGE_DEFAULT)!,
+    jwtSecret: requireEnv('JWT_SECRET'),
+    jwtExpiresIn: getEnv('JWT_EXPIRES_IN', '1d')!,
+    minioEndpoint: getEnv('MINIO_ENDPOINT', 'http://localhost:9000')!,
+    minioAccessKey: getEnv('MINIO_ACCESS_KEY', getEnv('MINIO_ROOT_USER', 'pariksha_minio'))!,
+    minioSecretKey: getEnv(
+      'MINIO_SECRET_KEY',
+      getEnv('MINIO_ROOT_PASSWORD', 'change_me_minio_password'),
+    )!,
+    minioBucket: getEnv('MINIO_BUCKET', 'candidate-documents')!,
+    outboxPollIntervalMs: getIntEnv('OUTBOX_POLL_INTERVAL_MS', 2000),
+    outboxBatchSize: getIntEnv('OUTBOX_BATCH_SIZE', 10),
   };
 }

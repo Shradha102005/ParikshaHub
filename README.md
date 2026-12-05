@@ -1,31 +1,31 @@
 # ParikshaHub
 
-**ParikshaHub** is a distributed examination management platform designed around isolated microservices, asynchronous event-driven communication, and dedicated background workers.
+**ParikshaHub** is a distributed examination and recruitment management platform built around isolated microservices, transactional outbox event publishing, RabbitMQ asynchronous messaging, MinIO object storage, and a React + TypeScript frontend.
 
-This repository currently implements **Phase 1: Architecture and Project Setup**.
+This repository implements **Phase 1 (Infrastructure & Messaging)** and **Phase 2 (Candidate & Application Management)**.
 
 ## Technology Stack
 
-- **Frontend:** React 19, Vite 6, TypeScript (strict mode)
-- **Backend Services:** Node.js 22, Express.js, TypeScript, Prisma ORM 6
+- **Frontend:** React 19, React Router 7, Vite 6, TypeScript (strict mode)
+- **Backend Services:** Node.js 22, Express.js, TypeScript, Prisma ORM 6, Zod
+- **Authentication & Security:** Argon2id password hashing, HS256 JWT access tokens
 - **Background Workers:** Node.js 22, TypeScript
 - **Messaging:** RabbitMQ (`amqplib` with topic exchanges, durable queues, persistent messages, manual acknowledgements, retries, and dead-letter queues)
-- **Databases & Storage:** PostgreSQL 16 (isolated database per service), Redis 7, MinIO (S3-compatible object storage)
+- **Databases & Storage:** PostgreSQL 16 (isolated database per service), Redis 7, MinIO (`@aws-sdk/client-s3`)
 - **Testing:** Vitest, Supertest
-- **Containerization:** Docker & Docker Compose
 
 ## Folder Structure
 
 ```text
 ParikshaHub/
-├── frontend/                  # Minimal React + Vite + TypeScript status UI
+├── frontend/                  # React + Vite + TypeScript candidate portal & status UI
 ├── services/
-│   ├── application-service/   # Candidate applications domain (port 3001)
-│   ├── examination-service/   # Exam & center scheduling domain (port 3002)
-│   └── evaluation-service/    # Scoring & results domain (port 3003)
+│   ├── application-service/   # Candidate auth, profiles, recruitments, applications, outbox, MinIO (3001)
+│   ├── examination-service/   # Exam & center orchestration + RabbitMQ consumer (3002)
+│   └── evaluation-service/    # Scoring & results domain (3003)
 ├── workers/
-│   ├── admit-card-worker/     # Asynchronous admit card worker (health port 3011)
-│   └── scoring-worker/        # Asynchronous answer sheet scoring worker (health port 3012)
+│   ├── admit-card-worker/     # Asynchronous admit card worker (3011)
+│   └── scoring-worker/        # Asynchronous answer sheet scoring worker (3012)
 ├── shared/
 │   ├── contracts/             # Event envelopes, payload validators, health types
 │   ├── config/                # Env helpers, structured logger, connectivity & worker runtime
@@ -33,14 +33,15 @@ ParikshaHub/
 ├── infrastructure/
 │   ├── postgres/              # Init SQL creating 3 isolated service databases
 │   ├── rabbitmq/              # RabbitMQ configuration
-│   └── minio/                 # Object storage bucket notes
+│   └── minio/                 # Object storage notes
 ├── docs/
-│   └── architecture.md        # Detailed system architecture documentation
+│   ├── architecture.md        # System architecture, database models, outbox & event flows
+│   └── api-phase2.md          # Phase 2 API endpoints, auth, application lifecycle & MinIO docs
 ├── tests/
-│   ├── unit/                  # Offline unit tests (envelopes, health endpoints, workers)
-│   └── integration/           # Live RabbitMQ and Docker stack integration tests
+│   ├── unit/                  # Offline unit tests
+│   └── integration/           # Live Postgres, MinIO, RabbitMQ, and Docker stack tests
 ├── scripts/
-│   └── verify-phase1.ps1      # PowerShell smoke verification script
+│   └── verify-phase1.ps1      # PowerShell Phase 1 smoke verification script
 ├── compose.yaml
 ├── package.json
 ├── tsconfig.base.json
@@ -74,39 +75,58 @@ ParikshaHub/
    npm run build
    ```
 
-## Docker Startup Instructions
+### Environment Variables
 
-Start all infrastructure components (PostgreSQL, Redis, RabbitMQ, MinIO), backend services, and background workers using Docker Compose:
+See `.env.example` for the full list. Key Phase 2 additions for `application-service`:
 
-```powershell
-docker compose up -d --build
-```
+| Variable | Description | Default / Example |
+| --- | --- | --- |
+| `JWT_SECRET` | HS256 signing secret for candidate JWT tokens | Required in `application-service` |
+| `JWT_EXPIRES_IN` | JWT access token lifetime | `1d` |
+| `MINIO_ENDPOINT` | MinIO S3 endpoint URL | `http://minio:9000` (Docker) / `http://localhost:9000` |
+| `MINIO_ROOT_USER` / `MINIO_ACCESS_KEY` | MinIO access key | `pariksha_minio` |
+| `MINIO_ROOT_PASSWORD` / `MINIO_SECRET_KEY` | MinIO secret key | Defined in `.env` |
+| `MINIO_BUCKET` | Bucket name for candidate documents | `candidate-documents` |
+| `OUTBOX_POLL_INTERVAL_MS` | Outbox polling interval (ms) | `2000` |
+| `OUTBOX_BATCH_SIZE` | Max pending outbox events processed per tick | `10` |
 
-Check container health:
+## Docker Startup, Migrations & Seeding
 
-```powershell
-docker compose ps
-```
+1. Start all infrastructure, backend services (which run `npx prisma migrate deploy` on boot for `application-service`), and workers:
 
-Stop the stack (preserving persistent volumes):
+   ```powershell
+   docker compose up -d --build
+   ```
 
-```powershell
-docker compose down
-```
+2. Seed the initial `OPEN` recruitment record (`Combined State Civil & Technical Services Examination 2026`):
+
+   ```powershell
+   $env:DATABASE_URL="postgresql://pariksha_admin:change_me_postgres_password@localhost:5432/application_db?schema=public"
+   npm run prisma:seed
+   ```
+
+   *(Or inside the running container: `docker compose exec application-service npm run prisma:seed`)*
+
+3. To run Prisma migrations manually from host against `application_db`:
+
+   ```powershell
+   $env:DATABASE_URL="postgresql://pariksha_admin:change_me_postgres_password@localhost:5432/application_db?schema=public"
+   npm run prisma:migrate
+   ```
 
 ## Starting the Frontend
-
-Run the Vite development server locally:
 
 ```powershell
 npm run dev:frontend
 ```
 
-The frontend will be available at `http://localhost:5173` and connects to the backend services configured via `VITE_*` variables in `.env`.
+The frontend runs at `http://localhost:5173`.
+- Candidate portal routes: `/register`, `/login`, `/dashboard`, `/profile`, `/recruitments`, `/recruitments/:id`, `/applications/:id/edit`, `/applications/:id/documents`, `/applications/:id/review`, `/applications/:id/confirmation`, `/applications/:id`.
+- Phase 1 System Status page: `/status`.
 
 ## Running Tests
 
-Run offline unit tests (event envelopes, service health endpoints, worker startup/shutdown):
+Run offline unit tests (17 tests across envelopes, auth/validation, outbox unit behavior, document upload failure handling, health endpoints, and workers):
 
 ```powershell
 npm test
@@ -118,16 +138,16 @@ Run live integration tests (requires `docker compose up -d --build` to be runnin
 npm run test:integration
 ```
 
-Run all tests:
+Run the complete test suite (unit + integration):
 
 ```powershell
 npm run test:all
 ```
 
-Verify live Phase 1 event flow in Windows PowerShell:
+Run TypeScript typechecking across all workspaces:
 
 ```powershell
-./scripts/verify-phase1.ps1
+npm run typecheck
 ```
 
 ## Service URLs & Ports
@@ -142,7 +162,7 @@ Verify live Phase 1 event flow in Windows PowerShell:
 | Scoring Worker | `http://localhost:3012/health` | `3012` |
 | PostgreSQL | `localhost:5432` (`application_db`, `examination_db`, `evaluation_db`) | `5432` |
 | Redis | `localhost:6379` | `6379` |
-| RabbitMQ AMQP | `amqp://localhost:5672` | `5672` |
-| RabbitMQ Management UI | `http://localhost:15672` | `15672` |
-| MinIO S3 API | `http://localhost:9000` | `9000` |
-| MinIO Console | `http://localhost:9001` | `9001` |
+| RabbitMQ AMQP / Management | `amqp://localhost:5672` / `http://localhost:15672` | `5672` / `15672` |
+| MinIO S3 API / Console | `http://localhost:9000` / `http://localhost:9001` | `9000` / `9001` |
+
+See [docs/architecture.md](docs/architecture.md) and [docs/api-phase2.md](docs/api-phase2.md) for detailed architecture, database models, outbox design, and API documentation.

@@ -1,0 +1,362 @@
+import { randomUUID } from 'node:crypto';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import {
+  EVENT_ROUTING_KEYS,
+  EVENT_TYPES,
+  createEventEnvelope,
+  type ApplicationSubmittedV1Payload,
+} from '@parikshahub/contracts';
+import {
+  ApplicationStatus,
+  DocumentType,
+  OutboxStatus,
+  Prisma,
+  RecruitmentStatus,
+  Role,
+  type PrismaClient,
+} from '../../generated/prisma/index.js';
+import { createAuthMiddleware, requireRole } from '../auth/middleware.js';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  isPrismaUniqueViolation,
+} from '../errors.js';
+import {
+  createApplicationSchema,
+  parseUuid,
+  updateApplicationSchema,
+  validateBody,
+  validateDistrictPreferences,
+} from '../validation.js';
+
+export interface ApplicationRouterDeps {
+  prisma: PrismaClient;
+  jwtSecret: string;
+  onApplicationSubmitted?: () => void;
+}
+
+const applicationInclude = {
+  recruitment: true,
+  districtPreferences: {
+    orderBy: { preferenceRank: 'asc' as const },
+  },
+  documents: {
+    orderBy: { uploadedAt: 'asc' as const },
+  },
+  candidate: {
+    select: {
+      id: true,
+      userId: true,
+      fullName: true,
+      dateOfBirth: true,
+      gender: true,
+      address: true,
+      category: true,
+    },
+  },
+};
+
+const REQUIRED_DOCUMENTS: DocumentType[] = [
+  DocumentType.PHOTOGRAPH,
+  DocumentType.IDENTITY_PROOF,
+];
+
+export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
+  const router = Router();
+  const authenticate = createAuthMiddleware(deps.jwtSecret, deps.prisma);
+
+  router.use(authenticate, requireRole(Role.CANDIDATE));
+
+  router.post('/', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const input = validateBody(createApplicationSchema, req.body);
+      const preferences = input.districtPreferences
+        ? validateDistrictPreferences(input.districtPreferences, { requireAllThree: false })
+        : [];
+
+      const profile = await deps.prisma.candidateProfile.findUnique({
+        where: { userId: req.auth!.userId },
+      });
+      if (!profile) {
+        throw new NotFoundError('Candidate profile not found');
+      }
+
+      const recruitment = await deps.prisma.recruitment.findUnique({
+        where: { id: input.recruitmentId },
+      });
+      if (!recruitment || recruitment.status === RecruitmentStatus.DRAFT) {
+        throw new NotFoundError('Recruitment not found');
+      }
+      if (recruitment.status !== RecruitmentStatus.OPEN) {
+        throw new BadRequestError('Applications can only be created for OPEN recruitments');
+      }
+
+      const existingApplication = await deps.prisma.application.findUnique({
+        where: {
+          candidateId_recruitmentId: {
+            candidateId: profile.id,
+            recruitmentId: recruitment.id,
+          },
+        },
+        select: { id: true },
+      });
+
+      if (existingApplication) {
+        throw new ConflictError('An application already exists for this recruitment');
+      }
+
+      const application = await deps.prisma
+        .$transaction(async (tx) => {
+          return tx.application.create({
+            data: {
+              candidateId: profile.id,
+              recruitmentId: recruitment.id,
+              status: ApplicationStatus.DRAFT,
+              disabilityStatus: input.disabilityStatus ?? false,
+              requiresScribe: input.requiresScribe ?? false,
+              districtPreferences:
+                preferences.length > 0
+                  ? {
+                      create: preferences.map((pref) => ({
+                        district: pref.district,
+                        preferenceRank: pref.preferenceRank,
+                      })),
+                    }
+                  : undefined,
+            },
+            include: applicationInclude,
+          });
+        })
+        .catch((err) => {
+          if (isPrismaUniqueViolation(err)) {
+            throw new ConflictError('An application already exists for this recruitment');
+          }
+          throw err;
+        });
+
+      res.status(201).json({ application });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const profile = await deps.prisma.candidateProfile.findUnique({
+        where: { userId: req.auth!.userId },
+        select: { id: true },
+      });
+      if (!profile) {
+        throw new NotFoundError('Candidate profile not found');
+      }
+
+      const applications = await deps.prisma.application.findMany({
+        where: { candidateId: profile.id },
+        include: applicationInclude,
+        orderBy: { createdAt: 'desc' },
+      });
+
+      res.status(200).json({ applications });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const id = parseUuid(req.params.id, 'applicationId');
+      const application = await deps.prisma.application.findUnique({
+        where: { id },
+        include: applicationInclude,
+      });
+
+      if (!application) {
+        throw new NotFoundError('Application not found');
+      }
+      if (application.candidate.userId !== req.auth!.userId) {
+        throw new ForbiddenError('You do not have access to this application');
+      }
+
+      res.status(200).json({ application });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/:id', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const id = parseUuid(req.params.id, 'applicationId');
+      const input = validateBody(updateApplicationSchema, req.body);
+
+      const validatedPreferences =
+        input.districtPreferences !== undefined
+          ? validateDistrictPreferences(input.districtPreferences, { requireAllThree: false })
+          : undefined;
+
+      const existing = await deps.prisma.application.findUnique({
+        where: { id },
+        include: {
+          candidate: { select: { userId: true } },
+        },
+      });
+
+      if (!existing) {
+        throw new NotFoundError('Application not found');
+      }
+      if (existing.candidate.userId !== req.auth!.userId) {
+        throw new ForbiddenError('You do not have access to this application');
+      }
+      if (existing.status !== ApplicationStatus.DRAFT) {
+        throw new ConflictError('Submitted applications cannot be edited');
+      }
+
+      const updated = await deps.prisma.$transaction(async (tx) => {
+        if (validatedPreferences !== undefined) {
+          await tx.applicationDistrictPreference.deleteMany({
+            where: { applicationId: id },
+          });
+          if (validatedPreferences.length > 0) {
+            await tx.applicationDistrictPreference.createMany({
+              data: validatedPreferences.map((pref) => ({
+                applicationId: id,
+                district: pref.district,
+                preferenceRank: pref.preferenceRank,
+              })),
+            });
+          }
+        }
+
+        return tx.application.update({
+          where: { id },
+          data: {
+            ...(input.disabilityStatus !== undefined
+              ? { disabilityStatus: input.disabilityStatus }
+              : {}),
+            ...(input.requiresScribe !== undefined
+              ? { requiresScribe: input.requiresScribe }
+              : {}),
+          },
+          include: applicationInclude,
+        });
+      });
+
+      res.status(200).json({ application: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/:id/submit', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const id = parseUuid(req.params.id, 'applicationId');
+      const correlationId = req.header('x-correlation-id') ?? randomUUID();
+
+      const submittedApplication = await deps.prisma.$transaction(async (tx) => {
+        // Lock the application row so concurrent submit calls serialize cleanly.
+        await tx.$queryRaw`SELECT id FROM "Application" WHERE id = ${id}::uuid FOR UPDATE`;
+
+        const application = await tx.application.findUnique({
+          where: { id },
+          include: applicationInclude,
+        });
+
+        if (!application) {
+          throw new NotFoundError('Application not found');
+        }
+        if (application.candidate.userId !== req.auth!.userId) {
+          throw new ForbiddenError('You do not have access to this application');
+        }
+        if (application.status !== ApplicationStatus.DRAFT) {
+          throw new ConflictError('Application has already been submitted');
+        }
+        if (application.recruitment.status !== RecruitmentStatus.OPEN) {
+          throw new BadRequestError('Recruitment is not open for submissions');
+        }
+
+        const now = new Date();
+        if (
+          now < application.recruitment.applicationStartDate ||
+          now > application.recruitment.applicationEndDate
+        ) {
+          throw new BadRequestError('Submission is outside the recruitment application window');
+        }
+
+        if (!application.candidate.fullName || !application.candidate.dateOfBirth) {
+          throw new BadRequestError(
+            'Candidate profile must include fullName and dateOfBirth before submitting',
+          );
+        }
+
+        validateDistrictPreferences(
+          application.districtPreferences.map((pref) => ({
+            district: pref.district,
+            preferenceRank: pref.preferenceRank,
+          })),
+          { requireAllThree: true },
+        );
+
+        const uploadedTypes = new Set(application.documents.map((doc) => doc.documentType));
+        const missingDocs = REQUIRED_DOCUMENTS.filter((docType) => !uploadedTypes.has(docType));
+        if (missingDocs.length > 0) {
+          throw new BadRequestError(
+            `Missing required documents: ${missingDocs.join(', ')}`,
+            { missingDocuments: missingDocs },
+          );
+        }
+
+        const seqRows = await tx.$queryRaw<Array<{ seq: string }>>`
+          SELECT nextval('application_ref_seq')::text AS seq
+        `;
+        const sequenceValue = seqRows[0]?.seq ?? '1';
+        const referenceNumber = `PH-${now.getUTCFullYear()}-${sequenceValue.padStart(6, '0')}`;
+
+        const updatedApp = await tx.application.update({
+          where: { id: application.id },
+          data: {
+            status: ApplicationStatus.SUBMITTED,
+            submittedAt: now,
+            referenceNumber,
+          },
+          include: applicationInclude,
+        });
+
+        const outboxId = randomUUID();
+        const envelope = createEventEnvelope<ApplicationSubmittedV1Payload>({
+          eventId: outboxId,
+          eventType: EVENT_TYPES.APPLICATION_SUBMITTED,
+          eventVersion: 'v1',
+          timestamp: now.toISOString(),
+          correlationId,
+          payload: {
+            applicationId: updatedApp.id,
+            candidateId: updatedApp.candidateId,
+            examId: updatedApp.recruitmentId,
+            submittedAt: now.toISOString(),
+          },
+        });
+
+        await tx.outboxEvent.create({
+          data: {
+            id: outboxId,
+            aggregateId: updatedApp.id,
+            eventType: EVENT_ROUTING_KEYS.APPLICATION_SUBMITTED_V1,
+            payload: envelope as unknown as Prisma.InputJsonValue,
+            status: OutboxStatus.PENDING,
+          },
+        });
+
+        return updatedApp;
+      });
+
+      deps.onApplicationSubmitted?.();
+
+      res.status(200).json({ application: submittedApplication });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return router;
+}

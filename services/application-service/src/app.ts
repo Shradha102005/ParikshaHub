@@ -11,6 +11,14 @@ import {
   type ServiceHealthResponse,
 } from '@parikshahub/contracts';
 import type { StructuredLogger } from '@parikshahub/config';
+import type { PrismaClient } from '../generated/prisma/index.js';
+import { AppError } from './errors.js';
+import { createApplicationRouter } from './routes/application.routes.js';
+import { createAuthRouter } from './routes/auth.routes.js';
+import { createCandidateRouter } from './routes/candidate.routes.js';
+import { createDocumentRouter } from './routes/document.routes.js';
+import { createRecruitmentRouter } from './routes/recruitment.routes.js';
+import type { DocumentStorage } from './storage/minio.js';
 
 export interface ApplicationAppDependencies {
   serviceName: string;
@@ -19,10 +27,16 @@ export interface ApplicationAppDependencies {
   checkDatabase: () => Promise<DependencyCheck>;
   checkRabbitMQ: () => Promise<DependencyCheck>;
   checkRedis: () => Promise<DependencyCheck>;
+  checkMinio?: () => Promise<DependencyCheck>;
   publishEvent: (
     envelope: EventEnvelope<ApplicationSubmittedV1Payload>,
     routingKey: string,
   ) => Promise<void>;
+  prisma?: PrismaClient;
+  jwtSecret?: string;
+  jwtExpiresIn?: string;
+  storage?: DocumentStorage;
+  onApplicationSubmitted?: () => void;
 }
 
 export function createApplicationApp(deps: ApplicationAppDependencies): Express {
@@ -47,13 +61,19 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
 
   app.get('/health', async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      const [database, rabbitmq, redis] = await Promise.all([
+      const [database, rabbitmq, redis, minio] = await Promise.all([
         deps.checkDatabase(),
         deps.checkRabbitMQ(),
         deps.checkRedis(),
+        deps.checkMinio ? deps.checkMinio() : Promise.resolve(undefined),
       ]);
 
-      const dependencies = { database, rabbitmq, redis };
+      const dependencies: Record<string, DependencyCheck> = {
+        database,
+        rabbitmq,
+        redis,
+        ...(minio ? { minio } : {}),
+      };
       const allUp = Object.values(dependencies).every((d) => d.status === 'up');
 
       const response: ServiceHealthResponse = {
@@ -71,7 +91,8 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
   });
 
   // Phase 1 messaging verification trigger: publishes an ApplicationSubmitted.v1 event
-  // without implementing full candidate registration or payment workflows.
+  // directly without persisting candidate/application records.
+  // Production candidate submissions use POST /applications/:id/submit + OutboxEvent.
   app.post(
     '/events/application-submitted',
     async (req: Request, res: Response, next: NextFunction) => {
@@ -112,22 +133,81 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
     },
   );
 
+  if (deps.prisma) {
+    app.use('/recruitments', createRecruitmentRouter({ prisma: deps.prisma }));
+
+    if (deps.jwtSecret) {
+      app.use(
+        '/auth',
+        createAuthRouter({
+          prisma: deps.prisma,
+          jwtSecret: deps.jwtSecret,
+          jwtExpiresIn: deps.jwtExpiresIn ?? '1d',
+        }),
+      );
+      app.use(
+        '/candidates',
+        createCandidateRouter({
+          prisma: deps.prisma,
+          jwtSecret: deps.jwtSecret,
+        }),
+      );
+      app.use(
+        '/applications',
+        createApplicationRouter({
+          prisma: deps.prisma,
+          jwtSecret: deps.jwtSecret,
+          onApplicationSubmitted: deps.onApplicationSubmitted,
+        }),
+      );
+
+      if (deps.storage) {
+        app.use(
+          '/',
+          createDocumentRouter({
+            prisma: deps.prisma,
+            jwtSecret: deps.jwtSecret,
+            storage: deps.storage,
+          }),
+        );
+      }
+    }
+  }
+
   app.use((req: Request, res: Response) => {
     res.status(404).json({
-      error: 'Not Found',
-      path: req.path,
+      error: 'NOT_FOUND',
+      message: `Route ${req.method} ${req.path} not found`,
       service: deps.serviceName,
     });
   });
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof AppError) {
+      if (err.statusCode >= 500) {
+        deps.logger.error('Request failed with server error', {
+          method: req.method,
+          path: req.path,
+          statusCode: err.statusCode,
+          error: err,
+        });
+      }
+      res.status(err.statusCode).json({
+        error: err.code,
+        message: err.message,
+        ...(err.details !== undefined ? { details: err.details } : {}),
+        service: deps.serviceName,
+      });
+      return;
+    }
+
     deps.logger.error('Unhandled request error', {
       method: req.method,
       path: req.path,
       error: err,
     });
     res.status(500).json({
-      error: 'Internal Server Error',
+      error: 'INTERNAL_SERVER_ERROR',
       message: err instanceof Error ? err.message : 'Unexpected error',
       service: deps.serviceName,
     });

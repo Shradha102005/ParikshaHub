@@ -1,8 +1,14 @@
-import { checkRedisConnectivity, createLogger } from '@parikshahub/config';
+import {
+  checkMinioConnectivity,
+  checkRedisConnectivity,
+  createLogger,
+} from '@parikshahub/config';
 import { RabbitMQClient } from '@parikshahub/messaging';
 import { createApplicationApp } from './app.js';
 import { loadConfig } from './config.js';
+import { OutboxPublisher } from './outbox/publisher.js';
 import { checkDatabaseHealth, createPrismaClient } from './prisma.js';
+import { MinioStorageService } from './storage/minio.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -14,14 +20,39 @@ async function main(): Promise<void> {
     logger,
   });
 
+  const minioStorage = new MinioStorageService({
+    endpoint: config.minioEndpoint,
+    accessKey: config.minioAccessKey,
+    secretKey: config.minioSecretKey,
+    bucket: config.minioBucket,
+    logger,
+  });
+
   await prisma.$connect();
   await prisma.serviceMetadata.upsert({
     where: { serviceName: config.serviceName },
-    update: { phase: 'phase-1' },
-    create: { serviceName: config.serviceName, phase: 'phase-1' },
+    update: { phase: 'phase-2' },
+    create: { serviceName: config.serviceName, phase: 'phase-2' },
   });
 
   await rabbitClient.connect();
+
+  await minioStorage.ensureBucket().catch((err) => {
+    logger.warn('MinIO bucket initialization deferred until first upload', { error: err });
+  });
+
+  const outboxPublisher = new OutboxPublisher({
+    prisma,
+    publishEvent: (envelope, routingKey) =>
+      rabbitClient.publish(envelope, {
+        exchange: config.rabbitmqExchange,
+        routingKey,
+      }),
+    logger,
+    pollIntervalMs: config.outboxPollIntervalMs,
+    batchSize: config.outboxBatchSize,
+  });
+  outboxPublisher.start();
 
   const app = createApplicationApp({
     serviceName: config.serviceName,
@@ -30,11 +61,17 @@ async function main(): Promise<void> {
     checkDatabase: () => checkDatabaseHealth(prisma),
     checkRabbitMQ: () => rabbitClient.checkHealth(),
     checkRedis: () => checkRedisConnectivity(config.redisUrl),
+    checkMinio: () => checkMinioConnectivity(config.minioEndpoint),
     publishEvent: (envelope, routingKey) =>
       rabbitClient.publish(envelope, {
         exchange: config.rabbitmqExchange,
         routingKey,
       }),
+    prisma,
+    jwtSecret: config.jwtSecret,
+    jwtExpiresIn: config.jwtExpiresIn,
+    storage: minioStorage,
+    onApplicationSubmitted: () => outboxPublisher.trigger(),
   });
 
   const server = app.listen(config.port, () => {
@@ -47,6 +84,7 @@ async function main(): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     logger.info('Shutting down Application Service', { signal });
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await outboxPublisher.stop();
     await rabbitClient.close();
     await prisma.$disconnect();
     process.exit(0);

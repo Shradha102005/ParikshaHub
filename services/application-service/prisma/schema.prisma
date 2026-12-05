@@ -8,10 +8,138 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum Role {
+  CANDIDATE
+}
+
+enum RecruitmentStatus {
+  DRAFT
+  OPEN
+  CLOSED
+}
+
+enum ApplicationStatus {
+  DRAFT
+  SUBMITTED
+}
+
+enum DocumentType {
+  PHOTOGRAPH
+  IDENTITY_PROOF
+  CATEGORY_CERTIFICATE
+  DISABILITY_CERTIFICATE
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+}
+
 model ServiceMetadata {
   id          String   @id @default(cuid())
   serviceName String   @unique
   phase       String
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+model User {
+  id           String            @id @default(uuid()) @db.Uuid
+  email        String            @unique
+  mobile       String?           @unique
+  passwordHash String
+  role         Role              @default(CANDIDATE)
+  isActive     Boolean           @default(true)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  profile      CandidateProfile?
+}
+
+model CandidateProfile {
+  id           String        @id @default(uuid()) @db.Uuid
+  userId       String        @unique @db.Uuid
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fullName     String?
+  dateOfBirth  DateTime?     @db.Date
+  gender       String?
+  address      String?
+  category     String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  applications Application[]
+}
+
+model Recruitment {
+  id                   String            @id @default(uuid()) @db.Uuid
+  title                String
+  description          String
+  totalVacancies       Int
+  applicationStartDate DateTime
+  applicationEndDate   DateTime
+  examinationFee       Int               @default(500)
+  status               RecruitmentStatus @default(DRAFT)
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+  applications         Application[]
+}
+
+model Application {
+  id                  String                          @id @default(uuid()) @db.Uuid
+  referenceNumber     String?                         @unique
+  candidateId         String                          @db.Uuid
+  candidate           CandidateProfile                @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  recruitmentId       String                          @db.Uuid
+  recruitment         Recruitment                     @relation(fields: [recruitmentId], references: [id], onDelete: Restrict)
+  status              ApplicationStatus               @default(DRAFT)
+  disabilityStatus    Boolean                         @default(false)
+  requiresScribe      Boolean                         @default(false)
+  submittedAt         DateTime?
+  createdAt           DateTime                        @default(now())
+  updatedAt           DateTime                        @updatedAt
+  districtPreferences ApplicationDistrictPreference[]
+  documents           ApplicationDocument[]
+
+  @@unique([candidateId, recruitmentId])
+  @@index([candidateId])
+  @@index([recruitmentId])
+}
+
+model ApplicationDistrictPreference {
+  id             String      @id @default(uuid()) @db.Uuid
+  applicationId  String      @db.Uuid
+  application    Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  district       String
+  preferenceRank Int
+
+  @@unique([applicationId, district])
+  @@unique([applicationId, preferenceRank])
+  @@index([applicationId])
+}
+
+model ApplicationDocument {
+  id            String       @id @default(uuid()) @db.Uuid
+  applicationId String       @db.Uuid
+  application   Application  @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  documentType  DocumentType
+  objectKey     String       @unique
+  fileName      String
+  mimeType      String
+  fileSize      Int
+  uploadedAt    DateTime     @default(now())
+
+  @@unique([applicationId, documentType])
+  @@index([applicationId])
+}
+
+model OutboxEvent {
+  id          String       @id @default(uuid()) @db.Uuid
+  aggregateId String       @db.Uuid
+  eventType   String
+  payload     Json
+  status      OutboxStatus @default(PENDING)
+  createdAt   DateTime     @default(now())
+  publishedAt DateTime?
+
+  @@index([status, createdAt])
+  @@index([aggregateId])
 }

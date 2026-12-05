@@ -1,0 +1,293 @@
+export const APPLICATION_API_URL =
+  import.meta.env.VITE_APPLICATION_SERVICE_URL ?? 'http://localhost:3001';
+export const EXAMINATION_API_URL =
+  import.meta.env.VITE_EXAMINATION_SERVICE_URL ?? 'http://localhost:3002';
+export const EVALUATION_API_URL =
+  import.meta.env.VITE_EVALUATION_SERVICE_URL ?? 'http://localhost:3003';
+
+export type Role = 'CANDIDATE';
+export type RecruitmentStatus = 'DRAFT' | 'OPEN' | 'CLOSED';
+export type ApplicationStatus = 'DRAFT' | 'SUBMITTED';
+export type DocumentType =
+  | 'PHOTOGRAPH'
+  | 'IDENTITY_PROOF'
+  | 'CATEGORY_CERTIFICATE'
+  | 'DISABILITY_CERTIFICATE';
+
+export interface UserAccount {
+  id: string;
+  email: string;
+  mobile: string | null;
+  role: Role;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface CandidateProfile {
+  id: string;
+  userId: string;
+  fullName: string | null;
+  dateOfBirth: string | null;
+  gender: string | null;
+  address: string | null;
+  category: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Recruitment {
+  id: string;
+  title: string;
+  description: string;
+  totalVacancies: number;
+  applicationStartDate: string;
+  applicationEndDate: string;
+  examinationFee: number;
+  status: RecruitmentStatus;
+}
+
+export interface DistrictPreference {
+  id?: string;
+  district: string;
+  preferenceRank: number;
+}
+
+export interface ApplicationDocument {
+  id: string;
+  applicationId: string;
+  documentType: DocumentType;
+  objectKey: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  uploadedAt: string;
+}
+
+export interface ApplicationRecord {
+  id: string;
+  referenceNumber: string | null;
+  candidateId: string;
+  recruitmentId: string;
+  status: ApplicationStatus;
+  disabilityStatus: boolean;
+  requiresScribe: boolean;
+  submittedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  recruitment: Recruitment;
+  districtPreferences: DistrictPreference[];
+  documents: ApplicationDocument[];
+  candidate: CandidateProfile;
+}
+
+export interface ApiValidationIssue {
+  path: string;
+  message: string;
+}
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+  public readonly details?: ApiValidationIssue[];
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: ApiValidationIssue[],
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const TOKEN_STORAGE_KEY = 'parikshahub_access_token';
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setStoredToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+async function requestJson<T>(
+  path: string,
+  options: RequestInit = {},
+  token?: string | null,
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const effectiveToken = token !== undefined ? token : getStoredToken();
+  if (effectiveToken) {
+    headers.set('Authorization', `Bearer ${effectiveToken}`);
+  }
+
+  const response = await fetch(`${APPLICATION_API_URL}${path}`, {
+    ...options,
+    headers,
+  });
+
+  const text = await response.text();
+  const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      typeof data.error === 'string' ? data.error : 'API_ERROR',
+      typeof data.message === 'string' ? data.message : `Request failed (${response.status})`,
+      Array.isArray(data.details) ? (data.details as ApiValidationIssue[]) : undefined,
+    );
+  }
+
+  return data as T;
+}
+
+export const api = {
+  register(body: {
+    email: string;
+    mobile?: string;
+    password: string;
+    fullName?: string;
+  }) {
+    return requestJson<{ user: UserAccount; profile: CandidateProfile }>(
+      '/auth/register',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      null,
+    );
+  },
+
+  login(body: { email: string; password: string }) {
+    return requestJson<{
+      accessToken: string;
+      tokenType: string;
+      expiresIn: string;
+      user: UserAccount;
+    }>(
+      '/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      null,
+    );
+  },
+
+  getMe(token?: string | null) {
+    return requestJson<{ user: UserAccount; profile: CandidateProfile | null }>(
+      '/auth/me',
+      { method: 'GET' },
+      token,
+    );
+  },
+
+  getCandidateProfile() {
+    return requestJson<{ account: UserAccount; profile: CandidateProfile }>('/candidates/me');
+  },
+
+  updateCandidateProfile(body: {
+    fullName: string;
+    dateOfBirth: string;
+    gender?: string | null;
+    address?: string | null;
+    category?: string | null;
+  }) {
+    return requestJson<{ account: UserAccount; profile: CandidateProfile }>('/candidates/me', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
+  listRecruitments() {
+    return requestJson<{ recruitments: Recruitment[] }>('/recruitments', { method: 'GET' }, null);
+  },
+
+  getRecruitment(id: string) {
+    return requestJson<{ recruitment: Recruitment }>(`/recruitments/${id}`, { method: 'GET' }, null);
+  },
+
+  listApplications() {
+    return requestJson<{ applications: ApplicationRecord[] }>('/applications');
+  },
+
+  getApplication(id: string) {
+    return requestJson<{ application: ApplicationRecord }>(`/applications/${id}`);
+  },
+
+  createApplication(body: {
+    recruitmentId: string;
+    disabilityStatus?: boolean;
+    requiresScribe?: boolean;
+    districtPreferences?: Array<{ district: string; preferenceRank: number }>;
+  }) {
+    return requestJson<{ application: ApplicationRecord }>('/applications', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateApplication(
+    id: string,
+    body: {
+      disabilityStatus?: boolean;
+      requiresScribe?: boolean;
+      districtPreferences?: Array<{ district: string; preferenceRank: number }>;
+    },
+  ) {
+    return requestJson<{ application: ApplicationRecord }>(`/applications/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
+  submitApplication(id: string) {
+    return requestJson<{ application: ApplicationRecord }>(`/applications/${id}/submit`, {
+      method: 'POST',
+    });
+  },
+
+  uploadDocument(applicationId: string, documentType: DocumentType, file: File) {
+    const formData = new FormData();
+    formData.append('documentType', documentType);
+    formData.append('file', file);
+    return requestJson<{ document: ApplicationDocument }>(
+      `/applications/${applicationId}/documents`,
+      {
+        method: 'POST',
+        body: formData,
+      },
+    );
+  },
+
+  async downloadDocument(documentId: string, fileName: string): Promise<void> {
+    const token = getStoredToken();
+    const response = await fetch(`${APPLICATION_API_URL}/documents/${documentId}/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!response.ok) {
+      throw new ApiError(response.status, 'DOWNLOAD_FAILED', 'Failed to download document');
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
+};

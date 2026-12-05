@@ -18,6 +18,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "prisma:generate": "npm run prisma:generate --workspace=@parikshahub/application-service --workspace=@parikshahub/examination-service --workspace=@parikshahub/evaluation-service",
     "prisma:push": "npm run prisma:push --workspace=@parikshahub/application-service --workspace=@parikshahub/examination-service --workspace=@parikshahub/evaluation-service",
+    "prisma:migrate": "npm run prisma:migrate:deploy --workspace=@parikshahub/application-service",
+    "prisma:seed": "npm run prisma:seed --workspace=@parikshahub/application-service",
     "dev:frontend": "npm run dev --workspace=@parikshahub/frontend",
     "test": "vitest run tests/unit",
     "test:unit": "vitest run tests/unit",

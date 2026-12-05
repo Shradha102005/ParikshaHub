@@ -36,9 +36,9 @@ Background Workers:
 ### Backend Services
 
 1. **Application Service (`services/application-service`)**
-   - Owns candidate registration, application submissions, and payment workflows (future phases).
-   - Phase 1: Exposes `GET /health` and a Phase 1 verification endpoint `POST /events/application-submitted` to publish `ApplicationSubmitted.v1` events.
-   - Database: `application_db`.
+   - Owns candidate authentication (`User`), candidate personal profiles (`CandidateProfile`), recruitments (`Recruitment`), candidate applications (`Application`), district preferences (`ApplicationDistrictPreference`), MinIO document metadata (`ApplicationDocument`), and transactional outbox events (`OutboxEvent`) in `application_db`.
+   - Phase 2: Implements Argon2id registration/login, HS256 JWT auth & ownership guards, profile updates, draft & atomic application submission, MinIO S3 document upload/download, and `OutboxPublisher` using `FOR UPDATE SKIP LOCKED` to reliably emit `ApplicationSubmitted.v1`.
+   - Phase 1 compatibility: Retains `GET /health` and the `POST /events/application-submitted` messaging verification endpoint.
 
 2. **Examination Service (`services/examination-service`)**
    - Owns examination schedules, test centers, seating allocation, and admit card orchestration (future phases).
@@ -90,10 +90,13 @@ All asynchronous domain events use the shared `@parikshahub/contracts` envelope 
 - **PostgreSQL 16:** Runs as a containerized database server initialized with three separate databases via `infrastructure/postgres/init-databases.sql`, backed by the `postgres_data` volume.
 - **Redis 7:** Provides fast in-memory caching, rate-limiting, and coordination support with AOF persistence (`redis_data`).
 - **RabbitMQ 3.13 (Management):** Handles asynchronous inter-service events and worker queues with the management dashboard exposed on port `15672` (`rabbitmq_data`).
-- **MinIO:** S3-compatible object storage for binary files such as admit card PDFs and answer sheets, backed by `minio_data`.
+- **MinIO:** S3-compatible object storage for binary files such as candidate photographs, identity proofs, admit card PDFs, and answer sheets, backed by `minio_data`. `application-service` provisions and uses the `candidate-documents` bucket via `@aws-sdk/client-s3`.
 
 ## 5. Database Ownership Decisions
 
 - **Database-per-Service Isolation:** Even though all three services share a single PostgreSQL container in local development for simplicity, each service connects exclusively to its own logical database (`application_db`, `examination_db`, `evaluation_db`) using its own Prisma schema and generated client (`services/<service>/generated/prisma`).
-- **No Cross-Service Queries:** Services never query another service's database directly; cross-domain state synchronization occurs exclusively via versioned RabbitMQ domain events (and eventually the transactional outbox in later phases).
+- **Application Service Schema (`application_db`):** Managed via Prisma migrations (`services/application-service/prisma/migrations/`) with `User`, `CandidateProfile`, `Recruitment`, `Application`, `ApplicationDistrictPreference`, `ApplicationDocument`, `OutboxEvent`, and `ServiceMetadata`, plus PostgreSQL `CHECK` constraints (`Application_status_invariants_check`, `ApplicationDistrictPreference_rank_check`) and sequence `application_ref_seq`.
+- **No Cross-Service Queries:** Services never query another service's database directly; cross-domain state synchronization occurs exclusively via versioned RabbitMQ domain events backed by the transactional outbox in `application-service`.
 - **Binary Storage Separation:** Uploaded documents and generated PDFs are stored in MinIO rather than PostgreSQL.
+
+See [docs/api-phase2.md](api-phase2.md) for full Phase 2 endpoint specifications, lifecycle rules, and outbox details.
