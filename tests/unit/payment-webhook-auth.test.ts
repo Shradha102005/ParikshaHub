@@ -6,6 +6,10 @@ import {
   computeWebhookSignature,
   verifyWebhookSignature,
 } from '../../services/application-service/src/payments/webhook-auth.js';
+import {
+  computeRazorpayCheckoutSignature,
+  verifyRazorpayCheckoutSignature,
+} from '../../services/application-service/src/payments/razorpay.js';
 
 describe('Payment webhook HMAC & simulator production gating (unit)', () => {
   it('computes and verifies HMAC-SHA256 webhook signatures securely', () => {
@@ -18,6 +22,18 @@ describe('Payment webhook HMAC & simulator production gating (unit)', () => {
     expect(verifyWebhookSignature(rawBody, 'tampered-signature', secret)).toBe(false);
     expect(verifyWebhookSignature(rawBody, undefined, secret)).toBe(false);
     expect(verifyWebhookSignature('{"tampered":true}', sig, secret)).toBe(false);
+  });
+
+  it('computes and verifies Razorpay checkout HMAC-SHA256 signatures', () => {
+    const keySecret = 'test-razorpay-secret';
+    const orderId = 'order_Test12345';
+    const paymentId = 'pay_Test67890';
+    const sig = computeRazorpayCheckoutSignature(orderId, paymentId, keySecret);
+
+    expect(verifyRazorpayCheckoutSignature(orderId, paymentId, sig, keySecret)).toBe(true);
+    expect(verifyRazorpayCheckoutSignature(orderId, paymentId, 'tampered', keySecret)).toBe(false);
+    expect(verifyRazorpayCheckoutSignature('order_Other', paymentId, sig, keySecret)).toBe(false);
+    expect(verifyRazorpayCheckoutSignature(orderId, paymentId, undefined, keySecret)).toBe(false);
   });
 
   it('does not expose simulator endpoints when enablePaymentSimulator is false', async () => {

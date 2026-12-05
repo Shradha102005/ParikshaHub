@@ -23,6 +23,7 @@ import {
   UnauthorizedError,
   isPrismaUniqueViolation,
 } from '../errors.js';
+import type { RazorpayGateway } from './razorpay.js';
 import type { GatewayCallbackPayload, SimulatorStatusSnapshot } from './simulator.js';
 import { hashWebhookPayload, verifyWebhookSignature } from './webhook-auth.js';
 
@@ -31,7 +32,10 @@ export interface PaymentServiceOptions {
   logger: StructuredLogger;
   examinationFeePaise: number;
   webhookSecret: string;
-  queryGatewayStatus: (paymentId: string) => Promise<SimulatorStatusSnapshot>;
+  razorpayWebhookSecret?: string;
+  razorpayGateway?: RazorpayGateway;
+  querySimulatorStatus: (paymentId: string) => Promise<SimulatorStatusSnapshot>;
+  hasSimulatorOverride?: (paymentId: string) => boolean;
   onOutboxCreated?: () => void;
 }
 
@@ -64,12 +68,39 @@ function buildOutboxEnvelope(
   });
 }
 
+export interface RazorpayWebhookPayload {
+  event: string;
+  payload?: {
+    payment?: {
+      entity?: {
+        id?: string;
+        order_id?: string | null;
+        amount?: number;
+        currency?: string;
+        status?: string;
+        error_description?: string | null;
+      };
+    };
+    order?: {
+      entity?: {
+        id?: string;
+        amount?: number;
+        currency?: string;
+        status?: string;
+      };
+    };
+  };
+}
+
 export class PaymentService {
   private readonly prisma: PrismaClient;
   private readonly logger: StructuredLogger;
   private readonly examinationFeePaise: number;
   private readonly webhookSecret: string;
-  private readonly queryGatewayStatus: PaymentServiceOptions['queryGatewayStatus'];
+  private readonly razorpayWebhookSecret: string;
+  private readonly razorpayGateway?: RazorpayGateway;
+  private readonly querySimulatorStatus: PaymentServiceOptions['querySimulatorStatus'];
+  private readonly hasSimulatorOverride?: (paymentId: string) => boolean;
   private readonly onOutboxCreated?: () => void;
 
   constructor(options: PaymentServiceOptions) {
@@ -77,8 +108,92 @@ export class PaymentService {
     this.logger = options.logger;
     this.examinationFeePaise = options.examinationFeePaise;
     this.webhookSecret = options.webhookSecret;
-    this.queryGatewayStatus = options.queryGatewayStatus;
+    this.razorpayWebhookSecret = options.razorpayWebhookSecret ?? options.webhookSecret;
+    this.razorpayGateway = options.razorpayGateway;
+    this.querySimulatorStatus = options.querySimulatorStatus;
+    this.hasSimulatorOverride = options.hasSimulatorOverride;
     this.onOutboxCreated = options.onOutboxCreated;
+  }
+
+  private buildCheckoutMetadata(payment: {
+    provider: string;
+    razorpayOrderId: string | null;
+    amount: number;
+    currency: string;
+    status: PaymentStatus;
+    application: {
+      referenceNumber: string | null;
+      recruitment: { title: string };
+    };
+  }) {
+    if (
+      payment.provider === 'RAZORPAY' &&
+      payment.razorpayOrderId &&
+      this.razorpayGateway &&
+      (payment.status === PaymentStatus.PENDING ||
+        payment.status === PaymentStatus.CREATED ||
+        payment.status === PaymentStatus.RECONCILIATION_REQUIRED)
+    ) {
+      return {
+        provider: 'RAZORPAY' as const,
+        keyId: this.razorpayGateway.keyId,
+        orderId: payment.razorpayOrderId,
+        amount: payment.amount,
+        currency: payment.currency,
+        name: 'ParikshaHub',
+        description: `Examination Fee - ${payment.application.recruitment.title}`,
+        referenceNumber: payment.application.referenceNumber,
+      };
+    }
+    return null;
+  }
+
+  private async queryAuthoritativeStatus(paymentId: string): Promise<SimulatorStatusSnapshot> {
+    if (this.hasSimulatorOverride?.(paymentId)) {
+      return this.querySimulatorStatus(paymentId);
+    }
+
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+    });
+
+    if (
+      payment &&
+      payment.provider === 'RAZORPAY' &&
+      payment.razorpayOrderId &&
+      this.razorpayGateway
+    ) {
+      const [order, orderPayments] = await Promise.all([
+        this.razorpayGateway.fetchOrder(payment.razorpayOrderId),
+        this.razorpayGateway.fetchOrderPayments(payment.razorpayOrderId),
+      ]);
+
+      const captured = orderPayments.find(
+        (p) => p.status === 'captured' || p.status === 'authorized',
+      );
+      const latestFailed = [...orderPayments]
+        .reverse()
+        .find((p) => p.status === 'failed');
+
+      let status: SimulatorStatusSnapshot['status'] = 'PENDING';
+      if (order.status === 'paid' || captured) {
+        status = 'SUCCESS';
+      } else if (latestFailed && orderPayments.every((p) => p.status === 'failed')) {
+        status = 'FAILED';
+      }
+
+      return {
+        paymentId: payment.id,
+        gatewayOrderId: payment.gatewayOrderId,
+        gatewayPaymentId: captured?.id ?? latestFailed?.id ?? payment.gatewayPaymentId,
+        status,
+        explicitConflictConfigured: status !== 'PENDING',
+        failureReason: latestFailed?.error_description ?? undefined,
+        queriedAt: new Date().toISOString(),
+      };
+    }
+
+    return this.querySimulatorStatus(paymentId);
   }
 
   public async initiatePayment(input: {
@@ -86,8 +201,10 @@ export class PaymentService {
     applicationId: string;
     idempotencyKey: string;
     correlationId: string;
+    requestedProvider?: 'RAZORPAY' | 'SIMULATOR';
   }) {
-    const result = await this.prisma.$transaction(async (tx) => {
+    // Phase A: Fast pre-check inside transaction before calling external Razorpay API
+    const preCheck = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Application" WHERE id = ${input.applicationId}::uuid FOR UPDATE`;
 
       const application = await tx.application.findUnique({
@@ -109,7 +226,6 @@ export class PaymentService {
         throw new BadRequestError('Application must be submitted before initiating payment');
       }
 
-      // 1. Idempotency key match check
       const existingByIdempotency = await tx.payment.findUnique({
         where: { idempotencyKey: input.idempotencyKey },
         include: paymentWithDetailsInclude,
@@ -122,10 +238,9 @@ export class PaymentService {
         ) {
           throw new ConflictError('Idempotency key is already bound to a different payment');
         }
-        return { payment: existingByIdempotency, created: false };
+        return { existing: existingByIdempotency, application };
       }
 
-      // 2. Fee waiver check
       if (application.feeWaiver) {
         throw new ConflictError('Examination fee has been waived for this application');
       }
@@ -144,7 +259,6 @@ export class PaymentService {
         );
       }
 
-      // 3. Reuse active in-flight payment safely instead of creating a duplicate
       const activePayment = await tx.payment.findFirst({
         where: {
           applicationId: application.id,
@@ -159,36 +273,102 @@ export class PaymentService {
         include: paymentWithDetailsInclude,
       });
 
+      return { existing: activePayment, application };
+    });
+
+    if (preCheck.existing) {
+      return {
+        payment: preCheck.existing,
+        checkout: this.buildCheckoutMetadata(preCheck.existing),
+        created: false,
+      };
+    }
+
+    const useRazorpay =
+      Boolean(this.razorpayGateway) && input.requestedProvider !== 'SIMULATOR';
+
+    const amountPaise = this.examinationFeePaise;
+    let gatewayOrderId = `ord_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    let razorpayOrderId: string | null = null;
+    const provider = useRazorpay ? 'RAZORPAY' : 'SIMULATOR';
+
+    if (useRazorpay && this.razorpayGateway) {
+      const receipt = (
+        preCheck.application.referenceNumber ?? preCheck.application.id
+      ).slice(0, 40);
+      const rzpOrder = await this.razorpayGateway.createOrder({
+        amount: amountPaise,
+        currency: 'INR',
+        receipt,
+        notes: {
+          applicationId: preCheck.application.id,
+          candidateId: preCheck.application.candidateId,
+          idempotencyKey: input.idempotencyKey,
+        },
+      });
+      gatewayOrderId = rzpOrder.id;
+      razorpayOrderId = rzpOrder.id;
+    }
+
+    // Phase B: Persist atomically inside transaction with re-checks for concurrency safety
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Application" WHERE id = ${input.applicationId}::uuid FOR UPDATE`;
+
+      const existingByIdempotency = await tx.payment.findUnique({
+        where: { idempotencyKey: input.idempotencyKey },
+        include: paymentWithDetailsInclude,
+      });
+      if (existingByIdempotency) {
+        return { payment: existingByIdempotency, created: false };
+      }
+
+      const settledPayment = await tx.payment.findFirst({
+        where: {
+          applicationId: input.applicationId,
+          status: { in: [PaymentStatus.SUCCESS, PaymentStatus.WAIVED] },
+        },
+      });
+      if (settledPayment) {
+        throw new ConflictError('Examination fee has already been settled for this application');
+      }
+
+      const activePayment = await tx.payment.findFirst({
+        where: {
+          applicationId: input.applicationId,
+          status: {
+            in: [
+              PaymentStatus.CREATED,
+              PaymentStatus.PENDING,
+              PaymentStatus.RECONCILIATION_REQUIRED,
+            ],
+          },
+        },
+        include: paymentWithDetailsInclude,
+      });
       if (activePayment) {
         return { payment: activePayment, created: false };
       }
 
-      const amountPaise = this.examinationFeePaise;
-      const gatewayOrderId = `ord_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const now = new Date();
-
-      // Explicit state progression: CREATED -> PENDING within transaction
       const createdPayment = await tx.payment.create({
         data: {
-          applicationId: application.id,
-          candidateId: application.candidateId,
+          applicationId: input.applicationId,
+          candidateId: preCheck.application.candidateId,
           amount: amountPaise,
           currency: 'INR',
           status: PaymentStatus.CREATED,
+          provider,
           gatewayOrderId,
+          razorpayOrderId,
           idempotencyKey: input.idempotencyKey,
         },
-      });
-
-      const previousAttempts = await tx.paymentAttempt.count({
-        where: { paymentId: createdPayment.id },
       });
 
       await tx.paymentAttempt.create({
         data: {
           paymentId: createdPayment.id,
-          gatewayReference: `${gatewayOrderId}-att-${previousAttempts + 1}`,
-          attemptNumber: previousAttempts + 1,
+          gatewayReference: `${gatewayOrderId}-att-1`,
+          attemptNumber: 1,
           status: PaymentAttemptStatus.PENDING,
         },
       });
@@ -233,7 +413,278 @@ export class PaymentService {
       this.onOutboxCreated?.();
     }
 
-    return result;
+    return {
+      ...result,
+      checkout: this.buildCheckoutMetadata(result.payment),
+    };
+  }
+
+  public async verifyRazorpayCheckout(input: {
+    userId: string;
+    applicationId: string;
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature: string;
+    correlationId: string;
+  }) {
+    if (!this.razorpayGateway) {
+      throw new BadRequestError('Razorpay gateway is not configured');
+    }
+
+    const existingApp = await this.prisma.application.findUnique({
+      where: { id: input.applicationId },
+      include: {
+        candidate: { select: { id: true, userId: true } },
+      },
+    });
+    if (!existingApp) {
+      throw new NotFoundError('Application not found');
+    }
+    if (existingApp.candidate.userId !== input.userId) {
+      throw new ForbiddenError('You do not have access to this application');
+    }
+
+    const validSignature = this.razorpayGateway.verifyCheckoutSignature({
+      razorpayOrderId: input.razorpayOrderId,
+      razorpayPaymentId: input.razorpayPaymentId,
+      razorpaySignature: input.razorpaySignature,
+    });
+
+    if (!validSignature) {
+      throw new UnauthorizedError('Invalid Razorpay payment signature');
+    }
+
+    const rzpPayment = await this.razorpayGateway.fetchPayment(input.razorpayPaymentId);
+    if (rzpPayment.order_id && rzpPayment.order_id !== input.razorpayOrderId) {
+      throw new BadRequestError('Razorpay payment does not belong to the provided order');
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const paymentLookup = await tx.payment.findUnique({
+        where: { razorpayOrderId: input.razorpayOrderId },
+        select: { id: true },
+      });
+
+      if (!paymentLookup) {
+        throw new NotFoundError('Payment record not found for Razorpay order');
+      }
+
+      await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${paymentLookup.id}::uuid FOR UPDATE`;
+
+      const payment = await tx.payment.findUnique({
+        where: { id: paymentLookup.id },
+        include: paymentWithDetailsInclude,
+      });
+
+      if (!payment || payment.applicationId !== input.applicationId) {
+        throw new NotFoundError('Payment record not found for this application');
+      }
+
+      if (
+        payment.status === PaymentStatus.SUCCESS ||
+        payment.status === PaymentStatus.WAIVED
+      ) {
+        return { payment, outboxCreated: false, alreadySettled: true };
+      }
+
+      if (
+        rzpPayment.amount !== payment.amount ||
+        rzpPayment.currency.toUpperCase() !== payment.currency.toUpperCase()
+      ) {
+        throw new BadRequestError('Razorpay payment amount or currency mismatch');
+      }
+
+      const now = new Date();
+
+      if (rzpPayment.status === 'captured' || rzpPayment.status === 'authorized') {
+        const updated = await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            status: PaymentStatus.SUCCESS,
+            gatewayPaymentId: rzpPayment.id,
+            razorpayPaymentId: rzpPayment.id,
+            razorpaySignatureVerified: true,
+            paidAt: now,
+            reconciliationNote: null,
+          },
+          include: paymentWithDetailsInclude,
+        });
+
+        const attemptCount = await tx.paymentAttempt.count({ where: { paymentId: payment.id } });
+        await tx.paymentAttempt.create({
+          data: {
+            paymentId: payment.id,
+            gatewayReference: rzpPayment.id,
+            attemptNumber: attemptCount + 1,
+            status: PaymentAttemptStatus.SUCCESS,
+          },
+        });
+
+        const outboxId = randomUUID();
+        const envelope = buildOutboxEnvelope(
+          outboxId,
+          EVENT_TYPES.PAYMENT_SUCCEEDED,
+          input.correlationId,
+          {
+            paymentId: updated.id,
+            applicationId: updated.applicationId,
+            candidateId: updated.candidateId,
+            amount: updated.amount,
+            currency: updated.currency,
+            status: updated.status,
+            gatewayOrderId: updated.gatewayOrderId,
+            gatewayPaymentId: updated.gatewayPaymentId,
+            occurredAt: now.toISOString(),
+          },
+        );
+
+        await tx.outboxEvent.create({
+          data: {
+            id: outboxId,
+            aggregateId: updated.id,
+            eventType: EVENT_ROUTING_KEYS.PAYMENT_SUCCEEDED_V1,
+            payload: envelope as unknown as Prisma.InputJsonValue,
+            status: OutboxStatus.PENDING,
+          },
+        });
+
+        return { payment: updated, outboxCreated: true, alreadySettled: false };
+      }
+
+      if (rzpPayment.status === 'failed') {
+        const note = `Checkout signature verified, yet Razorpay API reports status=failed (${rzpPayment.error_description ?? 'unknown'})`;
+        const updated = await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            status: PaymentStatus.RECONCILIATION_REQUIRED,
+            gatewayPaymentId: rzpPayment.id,
+            razorpayPaymentId: rzpPayment.id,
+            razorpaySignatureVerified: true,
+            reconciliationNote: note,
+          },
+          include: paymentWithDetailsInclude,
+        });
+
+        const outboxId = randomUUID();
+        const envelope = buildOutboxEnvelope(
+          outboxId,
+          EVENT_TYPES.PAYMENT_RECONCILIATION_REQUIRED,
+          input.correlationId,
+          {
+            paymentId: updated.id,
+            applicationId: updated.applicationId,
+            candidateId: updated.candidateId,
+            amount: updated.amount,
+            currency: updated.currency,
+            status: updated.status,
+            gatewayOrderId: updated.gatewayOrderId,
+            gatewayPaymentId: updated.gatewayPaymentId,
+            reason: note,
+            occurredAt: now.toISOString(),
+          },
+        );
+
+        await tx.outboxEvent.create({
+          data: {
+            id: outboxId,
+            aggregateId: updated.id,
+            eventType: EVENT_ROUTING_KEYS.PAYMENT_RECONCILIATION_REQUIRED_V1,
+            payload: envelope as unknown as Prisma.InputJsonValue,
+            status: OutboxStatus.PENDING,
+          },
+        });
+
+        return { payment: updated, outboxCreated: true, alreadySettled: false };
+      }
+
+      return { payment, outboxCreated: false, alreadySettled: false };
+    });
+
+    if (result.outboxCreated) {
+      this.onOutboxCreated?.();
+    }
+
+    return {
+      payment: result.payment,
+      alreadySettled: result.alreadySettled,
+      checkout: this.buildCheckoutMetadata(result.payment),
+    };
+  }
+
+  public async processRazorpayWebhook(input: {
+    rawBody: string;
+    signatureHeader: string | undefined;
+    eventIdHeader: string | undefined;
+    body: RazorpayWebhookPayload;
+    correlationId: string;
+  }) {
+    if (
+      !verifyWebhookSignature(
+        input.rawBody,
+        input.signatureHeader,
+        this.razorpayWebhookSecret,
+      )
+    ) {
+      throw new UnauthorizedError('Invalid Razorpay webhook signature');
+    }
+
+    const rzpPaymentEntity = input.body.payload?.payment?.entity;
+    const rzpOrderEntity = input.body.payload?.order?.entity;
+
+    const razorpayOrderId = rzpPaymentEntity?.order_id ?? rzpOrderEntity?.id;
+    const razorpayPaymentId = rzpPaymentEntity?.id ?? null;
+
+    if (!razorpayOrderId) {
+      throw new BadRequestError('Razorpay webhook payload missing order_id');
+    }
+
+    const paymentRecord = await this.prisma.payment.findFirst({
+      where: {
+        OR: [{ razorpayOrderId }, { gatewayOrderId: razorpayOrderId }],
+      },
+    });
+
+    if (!paymentRecord) {
+      throw new NotFoundError('Payment not found for Razorpay order');
+    }
+
+    const eventName = input.body.event;
+    let normalizedStatus: 'SUCCESS' | 'FAILED' | null = null;
+    if (eventName === 'payment.captured' || eventName === 'order.paid') {
+      normalizedStatus = 'SUCCESS';
+    } else if (eventName === 'payment.failed') {
+      normalizedStatus = 'FAILED';
+    }
+
+    if (!normalizedStatus) {
+      return {
+        outcome: 'EVENT_IGNORED' as const,
+        payment: paymentRecord,
+      };
+    }
+
+    const payloadHash = hashWebhookPayload(input.rawBody);
+    const gatewayEventId =
+      input.eventIdHeader?.trim() ||
+      `rzp_${eventName}_${razorpayPaymentId ?? razorpayOrderId}_${payloadHash.slice(0, 12)}`;
+
+    const amount = rzpPaymentEntity?.amount ?? rzpOrderEntity?.amount ?? paymentRecord.amount;
+    const currency =
+      (rzpPaymentEntity?.currency ?? rzpOrderEntity?.currency ?? paymentRecord.currency).toUpperCase();
+
+    return this.applyCallbackTransition({
+      paymentId: paymentRecord.id,
+      gatewayEventId,
+      gatewayOrderId: paymentRecord.gatewayOrderId,
+      gatewayPaymentId: razorpayPaymentId ?? `rzp_pay_${razorpayOrderId}`,
+      status: normalizedStatus,
+      amount,
+      currency,
+      failureReason: rzpPaymentEntity?.error_description ?? undefined,
+      payloadHash,
+      correlationId: input.correlationId,
+      markRazorpayPayment: true,
+    });
   }
 
   public async getApplicationPayment(input: {
@@ -286,11 +737,12 @@ export class PaymentService {
       waived: Boolean(application.feeWaiver || latestPayment?.status === PaymentStatus.WAIVED),
       feeWaiver: application.feeWaiver,
       payment: latestPayment,
+      checkout: latestPayment ? this.buildCheckoutMetadata(latestPayment) : null,
     };
   }
 
   public async reconcileWithAuthoritativeStatus(paymentId: string, correlationId: string) {
-    const gatewaySnapshot = await this.queryGatewayStatus(paymentId);
+    const gatewaySnapshot = await this.queryAuthoritativeStatus(paymentId);
 
     const reconciled = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${paymentId}::uuid FOR UPDATE`;
@@ -315,11 +767,17 @@ export class PaymentService {
       const now = new Date();
 
       if (gatewaySnapshot.status === 'SUCCESS') {
+        const resolvedGatewayPaymentId =
+          gatewaySnapshot.gatewayPaymentId ?? payment.gatewayPaymentId;
+
         const updated = await tx.payment.update({
           where: { id: payment.id },
           data: {
             status: PaymentStatus.SUCCESS,
-            gatewayPaymentId: gatewaySnapshot.gatewayPaymentId ?? payment.gatewayPaymentId,
+            gatewayPaymentId: resolvedGatewayPaymentId,
+            ...(payment.provider === 'RAZORPAY' && resolvedGatewayPaymentId
+              ? { razorpayPaymentId: resolvedGatewayPaymentId }
+              : {}),
             paidAt: now,
             reconciliationNote:
               payment.status === PaymentStatus.RECONCILIATION_REQUIRED
@@ -370,10 +828,7 @@ export class PaymentService {
         return { payment: updated, outboxCreated: true };
       }
 
-      if (
-        gatewaySnapshot.status === 'FAILED' &&
-        payment.status === PaymentStatus.PENDING
-      ) {
+      if (gatewaySnapshot.status === 'FAILED' && payment.status === PaymentStatus.PENDING) {
         const updated = await tx.payment.update({
           where: { id: payment.id },
           data: {
@@ -517,6 +972,7 @@ export class PaymentService {
               amount: 0,
               currency: 'INR',
               status: PaymentStatus.WAIVED,
+              provider: 'WAIVER',
               gatewayOrderId: `waiver_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
               idempotencyKey: `waiver_${application.id}`,
               paidAt: now,
@@ -572,24 +1028,50 @@ export class PaymentService {
 
     const payloadHash = hashWebhookPayload(input.rawBody);
 
-    // Query authoritative gateway status before locking DB row
-    const gatewaySnapshot = await this.queryGatewayStatus(input.payload.paymentId);
+    return this.applyCallbackTransition({
+      paymentId: input.payload.paymentId,
+      gatewayEventId: input.payload.gatewayEventId,
+      gatewayOrderId: input.payload.gatewayOrderId,
+      gatewayPaymentId: input.payload.gatewayPaymentId,
+      status: input.payload.status,
+      amount: input.payload.amount,
+      currency: input.payload.currency,
+      failureReason: input.payload.failureReason,
+      payloadHash,
+      correlationId: input.correlationId,
+      markRazorpayPayment: false,
+    });
+  }
+
+  private async applyCallbackTransition(input: {
+    paymentId: string;
+    gatewayEventId: string;
+    gatewayOrderId: string;
+    gatewayPaymentId: string;
+    status: 'SUCCESS' | 'FAILED';
+    amount: number;
+    currency: string;
+    failureReason?: string;
+    payloadHash: string;
+    correlationId: string;
+    markRazorpayPayment: boolean;
+  }) {
+    const gatewaySnapshot = await this.queryAuthoritativeStatus(input.paymentId);
 
     const outcome = await this.prisma.$transaction(async (tx) => {
-      // Lock the target payment row first to serialize concurrent callbacks
       const locked = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM "Payment" WHERE id = ${input.payload.paymentId}::uuid FOR UPDATE
+        SELECT id FROM "Payment" WHERE id = ${input.paymentId}::uuid FOR UPDATE
       `;
       if (locked.length === 0) {
         throw new NotFoundError('Payment not found for callback');
       }
 
       const existingCallback = await tx.paymentCallbackEvent.findUnique({
-        where: { gatewayEventId: input.payload.gatewayEventId },
+        where: { gatewayEventId: input.gatewayEventId },
       });
 
       const payment = await tx.payment.findUnique({
-        where: { id: input.payload.paymentId },
+        where: { id: input.paymentId },
         include: paymentWithDetailsInclude,
       });
       if (!payment) {
@@ -598,7 +1080,7 @@ export class PaymentService {
 
       if (existingCallback) {
         this.logger.info('Ignoring duplicate gateway callback event', {
-          gatewayEventId: input.payload.gatewayEventId,
+          gatewayEventId: input.gatewayEventId,
           paymentId: payment.id,
         });
         return {
@@ -609,11 +1091,10 @@ export class PaymentService {
         };
       }
 
-      // Never trust unverified callback amount, currency, or order reference
       if (
-        input.payload.amount !== payment.amount ||
-        input.payload.currency !== payment.currency ||
-        input.payload.gatewayOrderId !== payment.gatewayOrderId
+        input.amount !== payment.amount ||
+        input.currency !== payment.currency ||
+        input.gatewayOrderId !== payment.gatewayOrderId
       ) {
         throw new BadRequestError(
           'Callback amount, currency, or gatewayOrderId does not match stored payment',
@@ -624,18 +1105,18 @@ export class PaymentService {
       try {
         callbackEvent = await tx.paymentCallbackEvent.create({
           data: {
-            gatewayEventId: input.payload.gatewayEventId,
-            gatewayPaymentId: input.payload.gatewayPaymentId,
+            gatewayEventId: input.gatewayEventId,
+            gatewayPaymentId: input.gatewayPaymentId,
             paymentId: payment.id,
-            receivedStatus: input.payload.status,
+            receivedStatus: input.status,
             processingStatus: CallbackProcessingStatus.RECEIVED,
-            payloadHash,
+            payloadHash: input.payloadHash,
           },
         });
       } catch (err) {
         if (isPrismaUniqueViolation(err)) {
           const dup = await tx.paymentCallbackEvent.findUnique({
-            where: { gatewayEventId: input.payload.gatewayEventId },
+            where: { gatewayEventId: input.gatewayEventId },
           });
           return {
             outcome: 'DUPLICATE_IGNORED' as const,
@@ -649,13 +1130,12 @@ export class PaymentService {
 
       const now = new Date();
 
-      // Already settled (SUCCESS or WAIVED): never downgrade and never double-charge
       if (
         payment.status === PaymentStatus.SUCCESS ||
         payment.status === PaymentStatus.WAIVED
       ) {
         const processingStatus =
-          input.payload.status === 'FAILED'
+          input.status === 'FAILED'
             ? CallbackProcessingStatus.REJECTED_DOWNGRADE
             : CallbackProcessingStatus.LATE_AFTER_SUCCESS;
 
@@ -672,18 +1152,18 @@ export class PaymentService {
         };
       }
 
-      // Detect disagreement between callback and authoritative simulator status
       const hasDisagreement =
         gatewaySnapshot.explicitConflictConfigured &&
-        gatewaySnapshot.status !== input.payload.status;
+        gatewaySnapshot.status !== input.status;
 
       if (hasDisagreement) {
-        const conflictNote = `Conflicting evidence: callback=${input.payload.status}, statusQuery=${gatewaySnapshot.status}`;
+        const conflictNote = `Conflicting evidence: callback=${input.status}, statusQuery=${gatewaySnapshot.status}`;
         const updatedPayment = await tx.payment.update({
           where: { id: payment.id },
           data: {
             status: PaymentStatus.RECONCILIATION_REQUIRED,
-            gatewayPaymentId: input.payload.gatewayPaymentId,
+            gatewayPaymentId: input.gatewayPaymentId,
+            ...(input.markRazorpayPayment ? { razorpayPaymentId: input.gatewayPaymentId } : {}),
             reconciliationNote: conflictNote,
           },
           include: paymentWithDetailsInclude,
@@ -734,15 +1214,14 @@ export class PaymentService {
         };
       }
 
-      // If payment had previously FAILED and a late SUCCESS callback arrives,
-      // route to RECONCILIATION_REQUIRED if another payment exists, otherwise resolve cleanly.
-      if (payment.status === PaymentStatus.FAILED && input.payload.status === 'SUCCESS') {
+      if (payment.status === PaymentStatus.FAILED && input.status === 'SUCCESS') {
         const conflictNote = 'Late SUCCESS callback received after payment was marked FAILED';
         const updatedPayment = await tx.payment.update({
           where: { id: payment.id },
           data: {
             status: PaymentStatus.RECONCILIATION_REQUIRED,
-            gatewayPaymentId: input.payload.gatewayPaymentId,
+            gatewayPaymentId: input.gatewayPaymentId,
+            ...(input.markRazorpayPayment ? { razorpayPaymentId: input.gatewayPaymentId } : {}),
             reconciliationNote: conflictNote,
           },
           include: paymentWithDetailsInclude,
@@ -793,13 +1272,13 @@ export class PaymentService {
         };
       }
 
-      // Normal PENDING / CREATED / RECONCILIATION_REQUIRED -> SUCCESS or FAILED
-      if (input.payload.status === 'SUCCESS') {
+      if (input.status === 'SUCCESS') {
         const updatedPayment = await tx.payment.update({
           where: { id: payment.id },
           data: {
             status: PaymentStatus.SUCCESS,
-            gatewayPaymentId: input.payload.gatewayPaymentId,
+            gatewayPaymentId: input.gatewayPaymentId,
+            ...(input.markRazorpayPayment ? { razorpayPaymentId: input.gatewayPaymentId } : {}),
             paidAt: now,
             reconciliationNote: null,
           },
@@ -812,7 +1291,7 @@ export class PaymentService {
         await tx.paymentAttempt.create({
           data: {
             paymentId: payment.id,
-            gatewayReference: input.payload.gatewayPaymentId,
+            gatewayReference: input.gatewayPaymentId,
             attemptNumber: attemptCount + 1,
             status: PaymentAttemptStatus.SUCCESS,
           },
@@ -859,14 +1338,13 @@ export class PaymentService {
         };
       }
 
-      // Normal FAILED transition from CREATED / PENDING
-      const failureReason =
-        input.payload.failureReason ?? 'Gateway reported payment failure';
+      const failureReason = input.failureReason ?? 'Gateway reported payment failure';
       const updatedPayment = await tx.payment.update({
         where: { id: payment.id },
         data: {
           status: PaymentStatus.FAILED,
-          gatewayPaymentId: input.payload.gatewayPaymentId,
+          gatewayPaymentId: input.gatewayPaymentId,
+          ...(input.markRazorpayPayment ? { razorpayPaymentId: input.gatewayPaymentId } : {}),
           reconciliationNote: failureReason,
         },
         include: paymentWithDetailsInclude,
@@ -878,7 +1356,7 @@ export class PaymentService {
       await tx.paymentAttempt.create({
         data: {
           paymentId: payment.id,
-          gatewayReference: input.payload.gatewayPaymentId,
+          gatewayReference: input.gatewayPaymentId,
           attemptNumber: attemptCount + 1,
           status: PaymentAttemptStatus.FAILED,
           failureReason,

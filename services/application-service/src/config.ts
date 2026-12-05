@@ -22,9 +22,17 @@ export interface ApplicationServiceConfig {
   examinationFeePaise: number;
   paymentWebhookSecret: string;
   paymentAdminSecret: string;
+  razorpayKeyId?: string;
+  razorpayKeySecret?: string;
+  razorpayWebhookSecret?: string;
 }
 
 export function loadConfig(): ApplicationServiceConfig {
+  const razorpayKeyId = getEnv('RAZORPAY_KEY_ID');
+  const razorpayKeySecret = getEnv('RAZORPAY_KEY_SECRET');
+  const paymentWebhookSecret = requireEnv('PAYMENT_WEBHOOK_SECRET');
+  const razorpayWebhookSecret = getEnv('RAZORPAY_WEBHOOK_SECRET') ?? paymentWebhookSecret;
+
   return {
     serviceName: 'application-service',
     nodeEnv: getEnv('NODE_ENV', 'development')!,
@@ -47,7 +55,10 @@ export function loadConfig(): ApplicationServiceConfig {
     outboxPollIntervalMs: getIntEnv('OUTBOX_POLL_INTERVAL_MS', 2000),
     outboxBatchSize: getIntEnv('OUTBOX_BATCH_SIZE', 10),
     examinationFeePaise: getIntEnv('EXAMINATION_FEE_PAISE', 50000),
-    paymentWebhookSecret: requireEnv('PAYMENT_WEBHOOK_SECRET'),
+    paymentWebhookSecret,
     paymentAdminSecret: requireEnv('PAYMENT_ADMIN_SECRET'),
+    razorpayKeyId,
+    razorpayKeySecret,
+    razorpayWebhookSecret,
   };
 }

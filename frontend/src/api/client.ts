@@ -116,8 +116,12 @@ export interface PaymentRecord {
   amount: number;
   currency: string;
   status: PaymentStatus;
+  provider: string;
   gatewayOrderId: string;
   gatewayPaymentId: string | null;
+  razorpayOrderId: string | null;
+  razorpayPaymentId: string | null;
+  razorpaySignatureVerified: boolean;
   idempotencyKey: string;
   reconciliationNote: string | null;
   createdAt: string;
@@ -129,6 +133,17 @@ export interface PaymentRecord {
     status: ApplicationStatus;
     recruitment: { id: string; title: string; examinationFee: number };
   };
+}
+
+export interface RazorpayCheckoutConfig {
+  provider: 'RAZORPAY';
+  keyId: string;
+  orderId: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  referenceNumber: string | null;
 }
 
 export interface FeeWaiverRecord {
@@ -150,6 +165,7 @@ export interface ApplicationPaymentSummary {
   waived: boolean;
   feeWaiver: FeeWaiverRecord | null;
   payment: PaymentRecord | null;
+  checkout: RazorpayCheckoutConfig | null;
 }
 
 export interface ApiValidationIssue {
@@ -386,7 +402,11 @@ export const api = {
   },
 
   initiatePayment(applicationId: string, idempotencyKey: string) {
-    return requestJson<{ payment: PaymentRecord; idempotentReplay: boolean }>(
+    return requestJson<{
+      payment: PaymentRecord;
+      checkout: RazorpayCheckoutConfig | null;
+      idempotentReplay: boolean;
+    }>(
       `/applications/${applicationId}/payments`,
       {
         method: 'POST',
@@ -394,6 +414,24 @@ export const api = {
         body: JSON.stringify({}),
       },
     );
+  },
+
+  verifyRazorpayPayment(
+    applicationId: string,
+    body: {
+      razorpayOrderId: string;
+      razorpayPaymentId: string;
+      razorpaySignature: string;
+    },
+  ) {
+    return requestJson<{
+      payment: PaymentRecord;
+      alreadySettled: boolean;
+      checkout: RazorpayCheckoutConfig | null;
+    }>(`/applications/${applicationId}/payments/verify`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   },
 
   getApplicationPayment(applicationId: string, refresh = false) {

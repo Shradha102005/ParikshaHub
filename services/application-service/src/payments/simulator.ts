@@ -70,6 +70,10 @@ export class PaymentGatewaySimulator {
     return payment;
   }
 
+  public hasExplicitEntry(paymentId: string): boolean {
+    return this.records.has(paymentId);
+  }
+
   public async queryStatus(paymentId: string): Promise<SimulatorStatusSnapshot> {
     const payment = await this.getPaymentOrThrow(paymentId);
     const entry = this.records.get(paymentId);

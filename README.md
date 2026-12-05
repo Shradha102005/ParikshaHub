@@ -87,8 +87,13 @@ See `.env.example` for the full list. Key Phase 2 additions for `application-ser
 | `MINIO_ROOT_USER` / `MINIO_ACCESS_KEY` | MinIO access key | `pariksha_minio` |
 | `MINIO_ROOT_PASSWORD` / `MINIO_SECRET_KEY` | MinIO secret key | Defined in `.env` |
 | `MINIO_BUCKET` | Bucket name for candidate documents | `candidate-documents` |
-| `OUTBOX_POLL_INTERVAL_MS` | Outbox polling interval (ms) | `2000` |
-| `OUTBOX_BATCH_SIZE` | Max pending outbox events processed per tick | `10` |
+| `OUTBOX_POLL_INTERVAL_MS` | Polling interval (ms) for outbox relay | `2000` |
+| `OUTBOX_BATCH_SIZE` | Batch size per outbox poll cycle | `10` |
+| `PAYMENT_WEBHOOK_SECRET` | HMAC secret for simulator payment webhooks | Defined in `.env` |
+| `PAYMENT_ADMIN_SECRET` | Dev/admin secret for fee waiver approval | Defined in `.env` |
+| `RAZORPAY_KEY_ID` | Razorpay Test Mode public key ID (enables Razorpay Checkout) | Optional |
+| `RAZORPAY_KEY_SECRET` | Razorpay Test Mode secret key (backend-only) | Optional |
+| `RAZORPAY_WEBHOOK_SECRET` | HMAC secret for `/payments/webhooks/razorpay` | Falls back to `PAYMENT_WEBHOOK_SECRET` |
 
 ## Docker Startup, Migrations & Seeding
 

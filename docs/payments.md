@@ -71,6 +71,22 @@ All payment events are written to `OutboxEvent` inside the same database transac
 
 ---
 
+## 5B. Razorpay Test Mode Integration
+
+When `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` are configured in `.env`, `application-service` automatically integrates with Razorpay Test Mode:
+
+1. **Order Creation (`POST /applications/:applicationId/payments`):**
+   - Calls `POST https://api.razorpay.com/v1/orders` for `50000` paise (`INR`) and stores `provider = 'RAZORPAY'`, `razorpayOrderId` (and `gatewayOrderId`) separately from internal `Payment.id`.
+   - Returns public checkout options (`keyId`, `orderId`, `amount`, `currency`) to the frontend; **`RAZORPAY_KEY_SECRET` is never exposed to the frontend**.
+2. **Checkout Signature Verification (`POST /applications/:applicationId/payments/verify`):**
+   - After Razorpay Checkout returns `{ razorpay_order_id, razorpay_payment_id, razorpay_signature }`, the backend verifies `HMAC-SHA256(orderId + "|" + paymentId, RAZORPAY_KEY_SECRET)` using `crypto.timingSafeEqual` and fetches authoritative payment status via `GET /v1/payments/:id` before marking `SUCCESS`.
+3. **Razorpay Webhooks (`POST /payments/webhooks/razorpay`):**
+   - Verifies raw-body `x-razorpay-signature` (`RAZORPAY_WEBHOOK_SECRET` fallback `PAYMENT_WEBHOOK_SECRET`), records `PaymentCallbackEvent` by `gatewayEventId` to ignore duplicates, validates stored amount/currency, never downgrades `SUCCESS`, and marks `Payment` idempotently.
+4. **Reconciliation (`GET /applications/:applicationId/payment?refresh=true`):**
+   - Queries Razorpay's `GET /v1/orders/:id` and `GET /v1/orders/:id/payments` APIs when `PENDING` or `RECONCILIATION_REQUIRED` (unless an explicit dev/test simulator override is active for that `paymentId`).
+
+---
+
 ## 6. Payment Gateway Simulator & Scenario 1 Runner
 
 The simulator is enabled **only** when `NODE_ENV` is `development` or `test` (returns `404` when `NODE_ENV=production`).

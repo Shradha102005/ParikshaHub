@@ -7,6 +7,7 @@ import { RabbitMQClient } from '@parikshahub/messaging';
 import { createApplicationApp } from './app.js';
 import { loadConfig } from './config.js';
 import { OutboxPublisher } from './outbox/publisher.js';
+import { RazorpayClient } from './payments/razorpay.js';
 import { checkDatabaseHealth, createPrismaClient } from './prisma.js';
 import { MinioStorageService } from './storage/minio.js';
 
@@ -54,6 +55,20 @@ async function main(): Promise<void> {
   });
   outboxPublisher.start();
 
+  const razorpayGateway =
+    config.razorpayKeyId && config.razorpayKeySecret
+      ? new RazorpayClient({
+          keyId: config.razorpayKeyId,
+          keySecret: config.razorpayKeySecret,
+        })
+      : undefined;
+
+  if (razorpayGateway) {
+    logger.info('Razorpay Test Mode gateway client initialized', {
+      keyIdPrefix: config.razorpayKeyId!.slice(0, 12),
+    });
+  }
+
   const app = createApplicationApp({
     serviceName: config.serviceName,
     corsOrigin: config.corsOrigin,
@@ -74,6 +89,8 @@ async function main(): Promise<void> {
     onApplicationSubmitted: () => outboxPublisher.trigger(),
     examinationFeePaise: config.examinationFeePaise,
     paymentWebhookSecret: config.paymentWebhookSecret,
+    razorpayWebhookSecret: config.razorpayWebhookSecret,
+    razorpayGateway,
     paymentAdminSecret: config.paymentAdminSecret,
     enablePaymentSimulator: config.nodeEnv === 'development' || config.nodeEnv === 'test',
   });

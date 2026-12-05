@@ -21,6 +21,7 @@ import { createLocationsRouter } from './routes/locations.routes.js';
 import { createPaymentRouter } from './routes/payment.routes.js';
 import { createRecruitmentRouter } from './routes/recruitment.routes.js';
 import { createSimulatorRouter } from './routes/simulator.routes.js';
+import type { RazorpayGateway } from './payments/razorpay.js';
 import { PaymentGatewaySimulator } from './payments/simulator.js';
 import { PaymentService } from './payments/service.js';
 import type { DocumentStorage } from './storage/minio.js';
@@ -44,6 +45,8 @@ export interface ApplicationAppDependencies {
   onApplicationSubmitted?: () => void;
   examinationFeePaise?: number;
   paymentWebhookSecret?: string;
+  razorpayWebhookSecret?: string;
+  razorpayGateway?: RazorpayGateway;
   paymentAdminSecret?: string;
   enablePaymentSimulator?: boolean;
   simulatorNow?: () => Date;
@@ -201,7 +204,10 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
         logger: deps.logger,
         examinationFeePaise,
         webhookSecret,
-        queryGatewayStatus: (paymentId) => simulator.queryStatus(paymentId),
+        razorpayWebhookSecret: deps.razorpayWebhookSecret ?? webhookSecret,
+        razorpayGateway: deps.razorpayGateway,
+        querySimulatorStatus: (paymentId) => simulator.queryStatus(paymentId),
+        hasSimulatorOverride: (paymentId) => simulator.hasExplicitEntry(paymentId),
         onOutboxCreated: deps.onApplicationSubmitted,
       });
 

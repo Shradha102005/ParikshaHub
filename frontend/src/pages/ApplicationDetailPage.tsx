@@ -5,8 +5,11 @@ import {
   type ApplicationPaymentSummary,
   type ApplicationRecord,
   type PaymentStatus,
+  type RazorpayCheckoutConfig,
 } from '../api/client.ts';
+import { loadRazorpayCheckoutScript } from '../api/razorpay.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 
 function paymentBadgeClass(status: PaymentStatus): string {
   switch (status) {
@@ -35,6 +38,7 @@ function createIdempotencyKey(): string {
 
 export function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const { user, profile } = useAuth();
   const [application, setApplication] = useState<ApplicationRecord | null>(null);
   const [paymentSummary, setPaymentSummary] = useState<ApplicationPaymentSummary | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createIdempotencyKey());
@@ -74,6 +78,69 @@ export function ApplicationDetailPage() {
     }
   };
 
+  const openRazorpayModal = async (checkout: RazorpayCheckoutConfig) => {
+    if (!id) return;
+    await loadRazorpayCheckoutScript();
+    if (!window.Razorpay) {
+      throw new Error('Razorpay Checkout SDK is unavailable');
+    }
+
+    const rzp = new window.Razorpay({
+      key: checkout.keyId,
+      amount: checkout.amount,
+      currency: checkout.currency,
+      name: checkout.name,
+      description: checkout.description,
+      order_id: checkout.orderId,
+      prefill: {
+        name: profile?.fullName ?? undefined,
+        email: user?.email ?? undefined,
+        contact: user?.mobile ?? undefined,
+      },
+      theme: {
+        color: '#2563eb',
+      },
+      handler: async (rzpResponse) => {
+        setError(null);
+        setPaying(true);
+        setPaymentMessage('Verifying Razorpay signature on server...');
+        try {
+          await api.verifyRazorpayPayment(id, {
+            razorpayOrderId: rzpResponse.razorpay_order_id,
+            razorpayPaymentId: rzpResponse.razorpay_payment_id,
+            razorpaySignature: rzpResponse.razorpay_signature,
+          });
+          const refreshed = await api.getApplicationPayment(id, false);
+          setPaymentSummary(refreshed);
+          setPaymentMessage('Payment verified and confirmed by server.');
+        } catch (verifyErr) {
+          setError(verifyErr);
+          const refreshed = await api.getApplicationPayment(id, false).catch(() => null);
+          if (refreshed) setPaymentSummary(refreshed);
+        } finally {
+          setPaying(false);
+        }
+      },
+      modal: {
+        ondismiss: () => {
+          setPaying(false);
+          setPaymentMessage(
+            'Razorpay checkout closed. Your order remains pending — resume checkout or click Refresh Payment Status.',
+          );
+        },
+      },
+    });
+
+    rzp.on('payment.failed', () => {
+      setPaymentMessage(
+        'Razorpay reported a payment attempt failure. Click Refresh Payment Status to sync.',
+      );
+      setPaying(false);
+    });
+
+    rzp.open();
+  };
+
   const handlePay = async () => {
     if (!id) return;
     setError(null);
@@ -83,6 +150,13 @@ export function ApplicationDetailPage() {
       const res = await api.initiatePayment(id, idempotencyKey);
       const refreshed = await api.getApplicationPayment(id, false);
       setPaymentSummary(refreshed);
+
+      const checkout = res.checkout ?? refreshed.checkout;
+      if (checkout && checkout.provider === 'RAZORPAY') {
+        await openRazorpayModal(checkout);
+        return;
+      }
+
       setPaymentMessage(
         res.idempotentReplay
           ? 'Returned existing payment attempt safely.'
@@ -91,6 +165,19 @@ export function ApplicationDetailPage() {
     } catch (err) {
       setError(err);
     } finally {
+      setPaying(false);
+    }
+  };
+
+  const handleResumeRazorpay = async () => {
+    if (!paymentSummary?.checkout) return;
+    setError(null);
+    setPaymentMessage(null);
+    setPaying(true);
+    try {
+      await openRazorpayModal(paymentSummary.checkout);
+    } catch (err) {
+      setError(err);
       setPaying(false);
     }
   };
@@ -312,7 +399,11 @@ export function ApplicationDetailPage() {
                   </td>
                 </tr>
                 <tr>
-                  <th>Payment ID</th>
+                  <th>Provider</th>
+                  <td>{payment.provider}</td>
+                </tr>
+                <tr>
+                  <th>Internal Payment ID</th>
                   <td>
                     <code>{payment.id}</code>
                   </td>
@@ -320,14 +411,14 @@ export function ApplicationDetailPage() {
                 <tr>
                   <th>Gateway Order Reference</th>
                   <td>
-                    <code>{payment.gatewayOrderId}</code>
+                    <code>{payment.razorpayOrderId ?? payment.gatewayOrderId}</code>
                   </td>
                 </tr>
                 <tr>
-                  <th>Gateway Transaction Reference</th>
+                  <th>Gateway Payment Reference</th>
                   <td>
-                    {payment.gatewayPaymentId ? (
-                      <code>{payment.gatewayPaymentId}</code>
+                    {payment.razorpayPaymentId ?? payment.gatewayPaymentId ? (
+                      <code>{payment.razorpayPaymentId ?? payment.gatewayPaymentId}</code>
                     ) : (
                       'Pending gateway confirmation'
                     )}
@@ -367,7 +458,8 @@ export function ApplicationDetailPage() {
               payment.status === 'RECONCILIATION_REQUIRED') && (
               <div className="alert alert-info">
                 Payment confirmation is pending with the gateway. If the gateway timed out or
-                confirmation was delayed, do not pay again — click Refresh Payment Status below.
+                confirmation was delayed, do not pay again — resume checkout or click Refresh
+                Payment Status below.
               </div>
             )}
 
@@ -392,10 +484,22 @@ export function ApplicationDetailPage() {
                 onClick={() => void handlePay()}
               >
                 {paying
-                  ? 'Initiating Payment...'
+                  ? 'Processing Payment...'
                   : `Pay ${formatInrFromPaise(paymentSummary.feeAmount)}`}
               </button>
             )}
+            {!canPay &&
+              payment?.status === 'PENDING' &&
+              paymentSummary.checkout?.provider === 'RAZORPAY' && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={paying}
+                  onClick={() => void handleResumeRazorpay()}
+                >
+                  {paying ? 'Opening Checkout...' : 'Complete Razorpay Checkout'}
+                </button>
+              )}
             {payment && (
               <button
                 type="button"
