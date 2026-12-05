@@ -1,5 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, type UserAccount } from '../api/client.ts';
+import {
+  api,
+  type DistrictOption,
+  type StateOption,
+  type UserAccount,
+} from '../api/client.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 
@@ -11,6 +16,13 @@ export function ProfilePage() {
   const [gender, setGender] = useState('');
   const [address, setAddress] = useState('');
   const [category, setCategory] = useState('');
+  const [stateId, setStateId] = useState('');
+  const [districtId, setDistrictId] = useState('');
+
+  const [states, setStates] = useState<StateOption[]>([]);
+  const [districts, setDistricts] = useState<DistrictOption[]>([]);
+  const [loadingDistricts, setLoadingDistricts] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -20,14 +32,27 @@ export function ProfilePage() {
     let active = true;
     const load = async () => {
       try {
-        const res = await api.getCandidateProfile();
+        const [profileRes, statesRes] = await Promise.all([
+          api.getCandidateProfile(),
+          api.listStates(),
+        ]);
         if (!active) return;
-        setAccount(res.account);
-        setFullName(res.profile.fullName ?? '');
-        setDateOfBirth(res.profile.dateOfBirth ? res.profile.dateOfBirth.slice(0, 10) : '');
-        setGender(res.profile.gender ?? '');
-        setAddress(res.profile.address ?? '');
-        setCategory(res.profile.category ?? '');
+
+        setAccount(profileRes.account);
+        setFullName(profileRes.profile.fullName ?? '');
+        setDateOfBirth(
+          profileRes.profile.dateOfBirth ? profileRes.profile.dateOfBirth.slice(0, 10) : '',
+        );
+        setGender(profileRes.profile.gender ?? '');
+        setAddress(profileRes.profile.address ?? '');
+        setCategory(profileRes.profile.category ?? '');
+        setStates(statesRes.states);
+
+        const initialStateId =
+          profileRes.profile.stateId ??
+          (statesRes.states.length === 1 ? statesRes.states[0].id : '');
+        setStateId(initialStateId);
+        setDistrictId(profileRes.profile.districtId ?? '');
       } catch (err) {
         if (active) setError(err);
       } finally {
@@ -39,6 +64,35 @@ export function ProfilePage() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!stateId) {
+      setDistricts([]);
+      return;
+    }
+
+    setLoadingDistricts(true);
+    api
+      .listStateDistricts(stateId)
+      .then((res) => {
+        if (!active) return;
+        setDistricts(res.districts);
+        setDistrictId((current) =>
+          res.districts.some((d) => d.id === current) ? current : '',
+        );
+      })
+      .catch((err) => {
+        if (active) setError(err);
+      })
+      .finally(() => {
+        if (active) setLoadingDistricts(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [stateId]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -53,6 +107,8 @@ export function ProfilePage() {
         gender: gender.trim() || null,
         address: address.trim() || null,
         category: category.trim() || null,
+        stateId: stateId || null,
+        districtId: districtId || null,
       });
       setAccount(updated.account);
       await refreshAuth();
@@ -104,7 +160,9 @@ export function ProfilePage() {
 
       <div className="card">
         <h1>Candidate Profile</h1>
-        <p className="muted">Complete your personal information for examination applications.</p>
+        <p className="muted">
+          Complete your personal and residential details for examination applications.
+        </p>
 
         {savedMsg && (
           <div className="alert alert-success" role="status">
@@ -169,7 +227,49 @@ export function ProfilePage() {
           </div>
 
           <div className="field">
-            <label htmlFor="profile-address">Address (optional)</label>
+            <label htmlFor="profile-state">Residential State</label>
+            <select
+              id="profile-state"
+              value={stateId}
+              onChange={(e) => {
+                setStateId(e.target.value);
+                setDistrictId('');
+              }}
+            >
+              <option value="">Select state</option>
+              {states.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.name} ({st.country})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="profile-district">Residential District</label>
+            <select
+              id="profile-district"
+              value={districtId}
+              disabled={!stateId || loadingDistricts}
+              onChange={(e) => setDistrictId(e.target.value)}
+            >
+              <option value="">
+                {loadingDistricts
+                  ? 'Loading districts...'
+                  : stateId
+                    ? 'Select residential district'
+                    : 'Select a state first'}
+              </option>
+              {districts.map((dist) => (
+                <option key={dist.id} value={dist.id}>
+                  {dist.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="profile-address">Residential Address (optional)</label>
             <textarea
               id="profile-address"
               rows={3}

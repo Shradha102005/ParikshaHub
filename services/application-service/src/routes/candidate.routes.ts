@@ -1,13 +1,18 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { Role, type PrismaClient } from '../../generated/prisma/index.js';
 import { createAuthMiddleware, requireRole } from '../auth/middleware.js';
-import { NotFoundError } from '../errors.js';
+import { BadRequestError, NotFoundError } from '../errors.js';
 import { parseValidDateOfBirth, updateProfileSchema, validateBody } from '../validation.js';
 
 export interface CandidateRouterDeps {
   prisma: PrismaClient;
   jwtSecret: string;
 }
+
+const profileInclude = {
+  state: { select: { id: true, country: true, name: true, code: true } },
+  district: { select: { id: true, stateId: true, name: true, code: true } },
+};
 
 export function createCandidateRouter(deps: CandidateRouterDeps): Router {
   const router = Router();
@@ -27,7 +32,7 @@ export function createCandidateRouter(deps: CandidateRouterDeps): Router {
           isActive: true,
           createdAt: true,
           updatedAt: true,
-          profile: true,
+          profile: { include: profileInclude },
         },
       });
 
@@ -65,6 +70,40 @@ export function createCandidateRouter(deps: CandidateRouterDeps): Router {
         throw new NotFoundError('Candidate profile not found');
       }
 
+      let resolvedStateId =
+        input.stateId !== undefined ? input.stateId : existing.stateId;
+      let resolvedDistrictId =
+        input.districtId !== undefined ? input.districtId : existing.districtId;
+
+      if (input.stateId === null && input.districtId === undefined) {
+        resolvedDistrictId = null;
+      }
+
+      if (resolvedStateId) {
+        const state = await deps.prisma.state.findUnique({
+          where: { id: resolvedStateId },
+          select: { id: true, isActive: true },
+        });
+        if (!state || !state.isActive) {
+          throw new BadRequestError('Invalid or unknown stateId');
+        }
+      }
+
+      if (resolvedDistrictId) {
+        const district = await deps.prisma.district.findUnique({
+          where: { id: resolvedDistrictId },
+          select: { id: true, stateId: true, isActive: true },
+        });
+        if (!district || !district.isActive) {
+          throw new BadRequestError('Invalid or unknown districtId');
+        }
+        if (!resolvedStateId) {
+          resolvedStateId = district.stateId;
+        } else if (district.stateId !== resolvedStateId) {
+          throw new BadRequestError('Selected district does not belong to the selected state');
+        }
+      }
+
       const profile = await deps.prisma.candidateProfile.update({
         where: { userId: req.auth!.userId },
         data: {
@@ -73,7 +112,10 @@ export function createCandidateRouter(deps: CandidateRouterDeps): Router {
           gender: input.gender ?? null,
           address: input.address ?? null,
           category: input.category ?? null,
+          stateId: resolvedStateId ?? null,
+          districtId: resolvedDistrictId ?? null,
         },
+        include: profileInclude,
       });
 
       const account = await deps.prisma.user.findUnique({

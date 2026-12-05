@@ -149,7 +149,12 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
             isActive: true,
             createdAt: true,
             updatedAt: true,
-            profile: true,
+            profile: {
+              include: {
+                state: { select: { id: true, country: true, name: true, code: true } },
+                district: { select: { id: true, stateId: true, name: true, code: true } },
+              },
+            },
           },
         });
 

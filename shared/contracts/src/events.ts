@@ -4,10 +4,20 @@ export const EVENT_EXCHANGE_DEFAULT = 'parikshahub.events';
 
 export const EVENT_TYPES = {
   APPLICATION_SUBMITTED: 'ApplicationSubmitted',
+  PAYMENT_INITIATED: 'PaymentInitiated',
+  PAYMENT_SUCCEEDED: 'PaymentSucceeded',
+  PAYMENT_FAILED: 'PaymentFailed',
+  PAYMENT_WAIVED: 'PaymentWaived',
+  PAYMENT_RECONCILIATION_REQUIRED: 'PaymentReconciliationRequired',
 } as const;
 
 export const EVENT_ROUTING_KEYS = {
   APPLICATION_SUBMITTED_V1: 'ApplicationSubmitted.v1',
+  PAYMENT_INITIATED_V1: 'PaymentInitiated.v1',
+  PAYMENT_SUCCEEDED_V1: 'PaymentSucceeded.v1',
+  PAYMENT_FAILED_V1: 'PaymentFailed.v1',
+  PAYMENT_WAIVED_V1: 'PaymentWaived.v1',
+  PAYMENT_RECONCILIATION_REQUIRED_V1: 'PaymentReconciliationRequired.v1',
 } as const;
 
 export interface EventEnvelope<TPayload = unknown> {
@@ -24,6 +34,19 @@ export interface ApplicationSubmittedV1Payload {
   candidateId: string;
   examId: string;
   submittedAt: string;
+}
+
+export interface PaymentEventV1Payload {
+  paymentId: string;
+  applicationId: string;
+  candidateId: string;
+  amount: number;
+  currency: string;
+  status: string;
+  gatewayOrderId: string;
+  gatewayPaymentId?: string | null;
+  reason?: string | null;
+  occurredAt: string;
 }
 
 export class EventValidationError extends Error {

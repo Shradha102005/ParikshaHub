@@ -159,14 +159,27 @@ body {
 }
 
 .badge-open,
-.badge-submitted {
+.badge-submitted,
+.badge-paid {
   background: #dcfce7;
   color: #166534;
 }
 
-.badge-draft {
+.badge-draft,
+.badge-pending,
+.badge-reconcile {
   background: #fef9c3;
   color: #854d0e;
+}
+
+.badge-failed {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.badge-waived {
+  background: #dbeafe;
+  color: #1e40af;
 }
 
 .kv-table {

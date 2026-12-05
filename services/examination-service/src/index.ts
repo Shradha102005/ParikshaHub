@@ -30,6 +30,7 @@ async function main(): Promise<void> {
       exchange: config.rabbitmqExchange,
     },
     logger,
+    prisma,
   );
 
   const app = createExaminationApp({

@@ -37,12 +37,23 @@ Error responses use a consistent JSON format:
 All routes require `Authorization: Bearer <token>` with `CANDIDATE` role.
 
 - **`GET /candidates/me`**
-  - Returns `{ account, profile }` for the authenticated candidate only.
+  - Returns `{ account, profile }` for the authenticated candidate only, including residential `state` and `district` details when set.
 
 - **`PATCH /candidates/me`**
-  - Body (strict allow-list): `{ fullName, dateOfBirth (YYYY-MM-DD), gender?, address?, category? }`.
+  - Body (strict allow-list): `{ fullName, dateOfBirth (YYYY-MM-DD), gender?, address?, category?, stateId?, districtId? }`.
   - Rejects unknown or privileged fields (`role`, `id`, `userId`, `passwordHash`, `isActive`) with `400 Bad Request`.
-  - Validates calendar date and age bounds (`14` to `100` years).
+  - Validates calendar date and age bounds (`14` to `100` years), and validates that `stateId` / `districtId` exist and that `districtId` belongs to `stateId`.
+
+---
+
+## 2B. Geography Master Data API (Read-Only)
+
+- **`GET /locations/states`**
+  - Returns active states (`{ states: [{ id, country, name, code, isActive }] }`, seeded with **Telangana**, India).
+- **`GET /locations/states/:stateId/districts`**
+  - Validates `stateId` UUID (`400` if invalid, `404` if not found) and returns `{ state, districts }` for all active districts in the state (all 33 districts of Telangana).
+- **`GET /locations/districts`**
+  - Optional `?stateId=<uuid>` query filter. Returns active districts (`{ districts }`) with parent `state` summary.
 
 ---
 
@@ -60,8 +71,8 @@ All routes require `Authorization: Bearer <token>` with `CANDIDATE` role.
 All routes require `Authorization: Bearer <token>` with `CANDIDATE` role and enforce ownership (`application.candidate.userId === req.auth.userId`, otherwise `403 Forbidden`).
 
 1. **Create Draft — `POST /applications`**
-   - Body: `{ recruitmentId, disabilityStatus?, requiresScribe?, districtPreferences? }`.
-   - Verifies recruitment is `OPEN` and no application already exists for `(candidateId, recruitmentId)` (`409 Conflict` on duplicate).
+   - Body: `{ recruitmentId, disabilityStatus?, requiresScribe?, districtPreferences?: [{ districtId, preferenceRank }] }`.
+   - Verifies recruitment is `OPEN`, validates any provided `districtId`s against active `District` records, and prevents duplicates for `(candidateId, recruitmentId)` (`409 Conflict`).
    - Creates `Application` with `status: DRAFT`, `referenceNumber: null`, `submittedAt: null`. Does not publish `ApplicationSubmitted.v1`.
 
 2. **Retrieve Applications — `GET /applications` & `GET /applications/:id`**
@@ -69,15 +80,15 @@ All routes require `Authorization: Bearer <token>` with `CANDIDATE` role and enf
    - `GET /applications/:id`: Returns one owned application with `recruitment`, `districtPreferences`, `documents`, and `candidate`.
 
 3. **Update Draft — `PATCH /applications/:id`**
-   - Body: `{ disabilityStatus?, requiresScribe?, districtPreferences? }`.
+   - Body: `{ disabilityStatus?, requiresScribe?, districtPreferences?: [{ districtId, preferenceRank }] }`.
    - Rejects edits to `SUBMITTED` applications (`409 Conflict`).
-   - Validates district preferences: max 3 items, ranks in `{1, 2, 3}`, no duplicate ranks, no duplicate districts (case-insensitive).
+   - Validates district preferences: max 3 items, ranks in `{1, 2, 3}`, no duplicate ranks, no duplicate `districtId`, and each `districtId` must exist and be active in `District`.
 
 4. **Submit Application — `POST /applications/:id/submit`**
    - Inside a single `prisma.$transaction` with `SELECT ... FOR UPDATE` row lock:
      - Verifies ownership (`403`), `DRAFT` status (`409`), `OPEN` recruitment (`400`), and server time within `[applicationStartDate, applicationEndDate]` (`400`).
      - Verifies `candidate.fullName` and `candidate.dateOfBirth` are populated (`400`).
-     - Verifies all 3 district preferences (ranks `1, 2, 3`) are set (`400`).
+     - Verifies all 3 district preferences (ranks `1, 2, 3`) reference valid active `districtId`s (`400`).
      - Verifies required documents (`PHOTOGRAPH`, `IDENTITY_PROOF`) are uploaded (`400`).
      - Generates unique human-readable reference number (`PH-YYYY-000001` via PostgreSQL sequence `application_ref_seq`).
      - Updates `status` to `SUBMITTED`, records server `submittedAt`, and inserts an `OutboxEvent` (`ApplicationSubmitted.v1`, status `PENDING`) in the **same PostgreSQL transaction**.

@@ -51,6 +51,8 @@ describe('Phase 2 Candidate & Application Workflow (integration)', () => {
   let closedWindowRecruitmentId = '';
   let candidateADraftId = '';
   let candidateAPhotoDocId = '';
+  let telanganaStateId = '';
+  let districtIds: string[] = [];
 
   beforeAll(async () => {
     prisma = createPrismaClient(DATABASE_URL);
@@ -116,6 +118,11 @@ describe('Phase 2 Candidate & Application Workflow (integration)', () => {
     });
     closedWindowRecruitmentId = expiredRec.id;
     createdRecruitmentIds.push(expiredRec.id);
+
+    const statesRes = await request(app).get('/locations/states');
+    telanganaStateId = statesRes.body.states[0].id;
+    const districtsRes = await request(app).get(`/locations/states/${telanganaStateId}/districts`);
+    districtIds = districtsRes.body.districts.map((d: { id: string }) => d.id);
   });
 
   afterAll(async () => {
@@ -227,6 +234,17 @@ describe('Phase 2 Candidate & Application Workflow (integration)', () => {
         });
       expect(forbiddenUpdate.status).toBe(400);
 
+      const invalidLocationUpdate = await request(app)
+        .patch('/candidates/me')
+        .set('Authorization', `Bearer ${candidateAToken}`)
+        .send({
+          fullName: 'Aarav Test',
+          dateOfBirth: '1999-08-15',
+          stateId: telanganaStateId,
+          districtId: randomUUID(),
+        });
+      expect(invalidLocationUpdate.status).toBe(400);
+
       const okUpdate = await request(app)
         .patch('/candidates/me')
         .set('Authorization', `Bearer ${candidateAToken}`)
@@ -234,14 +252,18 @@ describe('Phase 2 Candidate & Application Workflow (integration)', () => {
           fullName: 'Aarav Test',
           dateOfBirth: '1999-08-15',
           gender: 'Male',
-          address: '12 MG Road, Jaipur',
+          address: '12 MG Road, Hyderabad',
           category: 'GENERAL',
+          stateId: telanganaStateId,
+          districtId: districtIds[0],
         });
       expect(okUpdate.status).toBe(200);
       expect(okUpdate.body.profile.fullName).toBe('Aarav Test');
+      expect(okUpdate.body.profile.stateId).toBe(telanganaStateId);
+      expect(okUpdate.body.profile.districtId).toBe(districtIds[0]);
     });
 
-    it('creates a draft, prevents duplicate application, and updates draft preferences', async () => {
+    it('creates a draft, prevents duplicate application, rejects invalid/duplicate districts, and updates draft preferences', async () => {
       const createRes = await request(app)
         .post('/applications')
         .set('Authorization', `Bearer ${candidateAToken}`)
@@ -260,14 +282,25 @@ describe('Phase 2 Candidate & Application Workflow (integration)', () => {
         .send({ recruitmentId: openRecruitmentId });
       expect(dupApp.status).toBe(409);
 
-      // Invalid district preferences rejected
+      // Invalid (unknown) district ID rejected
+      const unknownDistrict = await request(app)
+        .patch(`/applications/${candidateADraftId}`)
+        .set('Authorization', `Bearer ${candidateAToken}`)
+        .send({
+          districtPreferences: [
+            { districtId: randomUUID(), preferenceRank: 1 },
+          ],
+        });
+      expect(unknownDistrict.status).toBe(400);
+
+      // Duplicate district preferences rejected
       const invalidPrefs = await request(app)
         .patch(`/applications/${candidateADraftId}`)
         .set('Authorization', `Bearer ${candidateAToken}`)
         .send({
           districtPreferences: [
-            { district: 'Jaipur', preferenceRank: 1 },
-            { district: 'Jaipur', preferenceRank: 2 },
+            { districtId: districtIds[1], preferenceRank: 1 },
+            { districtId: districtIds[1], preferenceRank: 2 },
           ],
         });
       expect(invalidPrefs.status).toBe(400);
@@ -280,13 +313,14 @@ describe('Phase 2 Candidate & Application Workflow (integration)', () => {
           disabilityStatus: false,
           requiresScribe: false,
           districtPreferences: [
-            { district: 'Jaipur', preferenceRank: 1 },
-            { district: 'Udaipur', preferenceRank: 2 },
-            { district: 'Jodhpur', preferenceRank: 3 },
+            { districtId: districtIds[1], preferenceRank: 1 },
+            { districtId: districtIds[2], preferenceRank: 2 },
+            { districtId: districtIds[3], preferenceRank: 3 },
           ],
         });
       expect(updateRes.status).toBe(200);
       expect(updateRes.body.application.districtPreferences).toHaveLength(3);
+      expect(updateRes.body.application.districtPreferences[0].districtId).toBe(districtIds[1]);
 
       // Candidate can retrieve own applications
       const listRes = await request(app)
@@ -511,6 +545,16 @@ describe('Phase 2 Candidate & Application Workflow (integration)', () => {
       });
       expect(stillPending?.status).toBe(OutboxStatus.PENDING);
 
+      // Ensure no unrelated pre-existing PENDING outbox rows (e.g. from earlier scenario runs)
+      // interfere with testing two concurrent publishers competing for this single event.
+      await prisma.outboxEvent.updateMany({
+        where: {
+          status: OutboxStatus.PENDING,
+          id: { not: outboxRow!.id },
+        },
+        data: { status: OutboxStatus.PUBLISHED, publishedAt: new Date() },
+      });
+
       // Concurrent publishers must NOT publish the same pending event twice (FOR UPDATE SKIP LOCKED)
       const publishSpy = vi.fn(async (envelope, routingKey) => {
         await new Promise((r) => setTimeout(r, 100));
@@ -555,9 +599,9 @@ describe('Phase 2 Candidate & Application Workflow (integration)', () => {
         .set('Authorization', `Bearer ${candidateBToken}`)
         .send({
           districtPreferences: [
-            { district: 'Jaipur', preferenceRank: 1 },
-            { district: 'Kota', preferenceRank: 2 },
-            { district: 'Ajmer', preferenceRank: 3 },
+            { districtId: districtIds[4], preferenceRank: 1 },
+            { districtId: districtIds[5], preferenceRank: 2 },
+            { districtId: districtIds[6], preferenceRank: 3 },
           ],
         });
 

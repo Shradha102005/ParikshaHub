@@ -1,13 +1,35 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type ApplicationRecord, type Recruitment } from '../api/client.ts';
+import {
+  api,
+  type ApplicationRecord,
+  type PaymentRecord,
+  type PaymentStatus,
+  type Recruitment,
+} from '../api/client.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+
+function paymentBadgeClass(status: PaymentStatus): string {
+  switch (status) {
+    case 'SUCCESS':
+      return 'badge-paid';
+    case 'WAIVED':
+      return 'badge-waived';
+    case 'FAILED':
+      return 'badge-failed';
+    case 'RECONCILIATION_REQUIRED':
+      return 'badge-reconcile';
+    default:
+      return 'badge-pending';
+  }
+}
 
 export function DashboardPage() {
   const { user, profile } = useAuth();
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [recruitments, setRecruitments] = useState<Recruitment[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -15,13 +37,15 @@ export function DashboardPage() {
     let active = true;
     const load = async () => {
       try {
-        const [appsRes, recRes] = await Promise.all([
+        const [appsRes, recRes, payRes] = await Promise.all([
           api.listApplications(),
           api.listRecruitments(),
+          api.listPayments(),
         ]);
         if (!active) return;
         setApplications(appsRes.applications);
         setRecruitments(recRes.recruitments);
+        setPayments(payRes.payments);
       } catch (err) {
         if (active) setError(err);
       } finally {
@@ -35,6 +59,13 @@ export function DashboardPage() {
   }, []);
 
   const profileComplete = Boolean(profile?.fullName && profile?.dateOfBirth);
+
+  const latestPaymentByApp = new Map<string, PaymentRecord>();
+  for (const p of payments) {
+    if (!latestPaymentByApp.has(p.applicationId)) {
+      latestPaymentByApp.set(p.applicationId, p);
+    }
+  }
 
   return (
     <div>
@@ -72,44 +103,94 @@ export function DashboardPage() {
           <p className="muted">You have not created any applications yet.</p>
         ) : (
           <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
-            {applications.map((app) => (
-              <li
-                key={app.id}
-                style={{
-                  border: '1px solid #e2e8f0',
-                  borderRadius: 6,
-                  padding: '0.85rem',
-                  marginBottom: '0.75rem',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
-                  <strong>{app.recruitment.title}</strong>
-                  <span
-                    className={`badge ${
-                      app.status === 'SUBMITTED' ? 'badge-submitted' : 'badge-draft'
-                    }`}
-                  >
-                    {app.status}
-                  </span>
-                </div>
-                {app.referenceNumber && (
-                  <div>
-                    Reference Number: <code>{app.referenceNumber}</code>
+            {applications.map((app) => {
+              const payment = latestPaymentByApp.get(app.id);
+              return (
+                <li
+                  key={app.id}
+                  style={{
+                    border: '1px solid #e2e8f0',
+                    borderRadius: 6,
+                    padding: '0.85rem',
+                    marginBottom: '0.75rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                    <strong>{app.recruitment.title}</strong>
+                    <div style={{ display: 'flex', gap: '0.4rem' }}>
+                      <span
+                        className={`badge ${
+                          app.status === 'SUBMITTED' ? 'badge-submitted' : 'badge-draft'
+                        }`}
+                      >
+                        {app.status}
+                      </span>
+                      {payment && (
+                        <span className={`badge ${paymentBadgeClass(payment.status)}`}>
+                          FEE: {payment.status}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                )}
-                <div className="btn-row" style={{ marginTop: '0.6rem' }}>
-                  <Link to={`/applications/${app.id}`} className="btn btn-secondary">
-                    View Details
-                  </Link>
-                  {app.status === 'DRAFT' && (
-                    <Link to={`/applications/${app.id}/edit`} className="btn">
-                      Continue Editing Draft
-                    </Link>
+                  {app.referenceNumber && (
+                    <div>
+                      Reference Number: <code>{app.referenceNumber}</code>
+                    </div>
                   )}
-                </div>
-              </li>
-            ))}
+                  <div className="btn-row" style={{ marginTop: '0.6rem' }}>
+                    <Link to={`/applications/${app.id}`} className="btn btn-secondary">
+                      View Details & Payment
+                    </Link>
+                    {app.status === 'DRAFT' && (
+                      <Link to={`/applications/${app.id}/edit`} className="btn">
+                        Continue Editing Draft
+                      </Link>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
+        )}
+      </div>
+
+      <div className="card">
+        <h2>Payment History</h2>
+        {loading ? (
+          <p>Loading payment history...</p>
+        ) : payments.length === 0 ? (
+          <p className="muted">No payment transactions recorded yet.</p>
+        ) : (
+          <table className="kv-table">
+            <thead>
+              <tr>
+                <th>Application</th>
+                <th>Order Reference</th>
+                <th>Amount</th>
+                <th>Status</th>
+                <th>Updated</th>
+              </tr>
+            </thead>
+            <tbody>
+              {payments.map((p) => (
+                <tr key={p.id}>
+                  <td>
+                    <Link to={`/applications/${p.applicationId}`}>
+                      {p.application?.referenceNumber ?? p.applicationId.slice(0, 8)}
+                    </Link>
+                  </td>
+                  <td>
+                    <code>{p.gatewayOrderId}</code>
+                  </td>
+                  <td>₹{(p.amount / 100).toFixed(0)}</td>
+                  <td>
+                    <span className={`badge ${paymentBadgeClass(p.status)}`}>{p.status}</span>
+                  </td>
+                  <td>{new Date(p.paidAt ?? p.updatedAt).toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
       </div>
 

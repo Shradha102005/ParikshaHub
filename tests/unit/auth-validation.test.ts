@@ -45,11 +45,15 @@ describe('Phase 2 authentication & validation unit tests', () => {
   });
 
   it('rejects duplicate districts, duplicate ranks, and incomplete ranks on submission', () => {
+    const d1 = '33333333-3333-4333-8333-000000000001';
+    const d2 = '33333333-3333-4333-8333-000000000002';
+    const d3 = '33333333-3333-4333-8333-000000000003';
+
     expect(() =>
       validateDistrictPreferences(
         [
-          { district: 'Jaipur', preferenceRank: 1 },
-          { district: 'jaipur', preferenceRank: 2 },
+          { districtId: d1, preferenceRank: 1 },
+          { districtId: d1, preferenceRank: 2 },
         ],
         { requireAllThree: false },
       ),
@@ -58,8 +62,8 @@ describe('Phase 2 authentication & validation unit tests', () => {
     expect(() =>
       validateDistrictPreferences(
         [
-          { district: 'Jaipur', preferenceRank: 1 },
-          { district: 'Udaipur', preferenceRank: 1 },
+          { districtId: d1, preferenceRank: 1 },
+          { districtId: d2, preferenceRank: 1 },
         ],
         { requireAllThree: false },
       ),
@@ -68,8 +72,8 @@ describe('Phase 2 authentication & validation unit tests', () => {
     expect(() =>
       validateDistrictPreferences(
         [
-          { district: 'Jaipur', preferenceRank: 1 },
-          { district: 'Udaipur', preferenceRank: 2 },
+          { districtId: d1, preferenceRank: 1 },
+          { districtId: d2, preferenceRank: 2 },
         ],
         { requireAllThree: true },
       ),
@@ -77,9 +81,9 @@ describe('Phase 2 authentication & validation unit tests', () => {
 
     const valid = validateDistrictPreferences(
       [
-        { district: 'Kota', preferenceRank: 3 },
-        { district: 'Jaipur', preferenceRank: 1 },
-        { district: 'Udaipur', preferenceRank: 2 },
+        { districtId: d3, preferenceRank: 3 },
+        { districtId: d1, preferenceRank: 1 },
+        { districtId: d2, preferenceRank: 2 },
       ],
       { requireAllThree: true },
     );

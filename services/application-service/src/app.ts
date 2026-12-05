@@ -17,7 +17,12 @@ import { createApplicationRouter } from './routes/application.routes.js';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { createCandidateRouter } from './routes/candidate.routes.js';
 import { createDocumentRouter } from './routes/document.routes.js';
+import { createLocationsRouter } from './routes/locations.routes.js';
+import { createPaymentRouter } from './routes/payment.routes.js';
 import { createRecruitmentRouter } from './routes/recruitment.routes.js';
+import { createSimulatorRouter } from './routes/simulator.routes.js';
+import { PaymentGatewaySimulator } from './payments/simulator.js';
+import { PaymentService } from './payments/service.js';
 import type { DocumentStorage } from './storage/minio.js';
 
 export interface ApplicationAppDependencies {
@@ -37,6 +42,11 @@ export interface ApplicationAppDependencies {
   jwtExpiresIn?: string;
   storage?: DocumentStorage;
   onApplicationSubmitted?: () => void;
+  examinationFeePaise?: number;
+  paymentWebhookSecret?: string;
+  paymentAdminSecret?: string;
+  enablePaymentSimulator?: boolean;
+  simulatorNow?: () => Date;
 }
 
 export function createApplicationApp(deps: ApplicationAppDependencies): Express {
@@ -44,7 +54,13 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
   const startedAtMs = Date.now();
 
   app.use(cors({ origin: deps.corsOrigin }));
-  app.use(express.json());
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    }),
+  );
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const start = Date.now();
@@ -134,6 +150,7 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
   );
 
   if (deps.prisma) {
+    app.use('/locations', createLocationsRouter({ prisma: deps.prisma }));
     app.use('/recruitments', createRecruitmentRouter({ prisma: deps.prisma }));
 
     if (deps.jwtSecret) {
@@ -170,6 +187,50 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
             storage: deps.storage,
           }),
         );
+      }
+
+      const webhookSecret =
+        deps.paymentWebhookSecret ?? 'dev-payment-webhook-secret';
+      const adminSecret =
+        deps.paymentAdminSecret ?? 'dev-payment-admin-secret';
+      const examinationFeePaise = deps.examinationFeePaise ?? 50000;
+
+      let simulator!: PaymentGatewaySimulator;
+      const paymentService = new PaymentService({
+        prisma: deps.prisma,
+        logger: deps.logger,
+        examinationFeePaise,
+        webhookSecret,
+        queryGatewayStatus: (paymentId) => simulator.queryStatus(paymentId),
+        onOutboxCreated: deps.onApplicationSubmitted,
+      });
+
+      simulator = new PaymentGatewaySimulator({
+        prisma: deps.prisma,
+        webhookSecret,
+        now: deps.simulatorNow,
+        dispatchCallback: ({ rawBody, signature, payload }) =>
+          paymentService.processGatewayCallback({
+            rawBody,
+            signatureHeader: signature,
+            payload,
+            correlationId: randomUUID(),
+          }),
+      });
+
+      app.use(
+        '/',
+        createPaymentRouter({
+          prisma: deps.prisma,
+          jwtSecret: deps.jwtSecret,
+          paymentService,
+          paymentAdminSecret: adminSecret,
+          examinationFeePaise,
+        }),
+      );
+
+      if (deps.enablePaymentSimulator) {
+        app.use('/simulator', createSimulatorRouter({ simulator }));
       }
     }
   }

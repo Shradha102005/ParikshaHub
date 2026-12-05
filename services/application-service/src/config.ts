@@ -19,6 +19,9 @@ export interface ApplicationServiceConfig {
   minioBucket: string;
   outboxPollIntervalMs: number;
   outboxBatchSize: number;
+  examinationFeePaise: number;
+  paymentWebhookSecret: string;
+  paymentAdminSecret: string;
 }
 
 export function loadConfig(): ApplicationServiceConfig {
@@ -43,5 +46,8 @@ export function loadConfig(): ApplicationServiceConfig {
     minioBucket: getEnv('MINIO_BUCKET', 'candidate-documents')!,
     outboxPollIntervalMs: getIntEnv('OUTBOX_POLL_INTERVAL_MS', 2000),
     outboxBatchSize: getIntEnv('OUTBOX_BATCH_SIZE', 10),
+    examinationFeePaise: getIntEnv('EXAMINATION_FEE_PAISE', 50000),
+    paymentWebhookSecret: requireEnv('PAYMENT_WEBHOOK_SECRET'),
+    paymentAdminSecret: requireEnv('PAYMENT_ADMIN_SECRET'),
   };
 }

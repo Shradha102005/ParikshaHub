@@ -83,11 +83,12 @@ function handleMultipartUpload(req: Request, res: Response, next: NextFunction):
 export function createDocumentRouter(deps: DocumentRouterDeps): Router {
   const router = Router();
   const authenticate = createAuthMiddleware(deps.jwtSecret, deps.prisma);
-
-  router.use(authenticate, requireRole(Role.CANDIDATE));
+  const requireCandidate = requireRole(Role.CANDIDATE);
 
   router.post(
     '/applications/:id/documents',
+    authenticate,
+    requireCandidate,
     handleMultipartUpload,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
@@ -209,6 +210,8 @@ export function createDocumentRouter(deps: DocumentRouterDeps): Router {
 
   router.get(
     '/applications/:id/documents',
+    authenticate,
+    requireCandidate,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const applicationId = parseUuid(req.params.id, 'applicationId');
@@ -234,7 +237,11 @@ export function createDocumentRouter(deps: DocumentRouterDeps): Router {
     },
   );
 
-  router.get('/documents/:id/download', async (req: Request, res: Response, next: NextFunction) => {
+  router.get(
+    '/documents/:id/download',
+    authenticate,
+    requireCandidate,
+    async (req: Request, res: Response, next: NextFunction) => {
     try {
       const documentId = parseUuid(req.params.id, 'documentId');
       const document = await deps.prisma.applicationDocument.findUnique({

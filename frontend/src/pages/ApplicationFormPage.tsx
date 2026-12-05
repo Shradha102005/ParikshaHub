@@ -1,6 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, type ApplicationRecord } from '../api/client.ts';
+import {
+  api,
+  type ApplicationRecord,
+  type DistrictOption,
+} from '../api/client.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
 
 export function ApplicationFormPage() {
@@ -8,11 +12,12 @@ export function ApplicationFormPage() {
   const navigate = useNavigate();
 
   const [application, setApplication] = useState<ApplicationRecord | null>(null);
+  const [districts, setDistricts] = useState<DistrictOption[]>([]);
   const [disabilityStatus, setDisabilityStatus] = useState(false);
   const [requiresScribe, setRequiresScribe] = useState(false);
-  const [district1, setDistrict1] = useState('');
-  const [district2, setDistrict2] = useState('');
-  const [district3, setDistrict3] = useState('');
+  const [districtId1, setDistrictId1] = useState('');
+  const [districtId2, setDistrictId2] = useState('');
+  const [districtId3, setDistrictId3] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
@@ -23,16 +28,22 @@ export function ApplicationFormPage() {
     const load = async () => {
       if (!id) return;
       try {
-        const res = await api.getApplication(id);
+        const [appRes, districtsRes] = await Promise.all([
+          api.getApplication(id),
+          api.listDistricts(),
+        ]);
         if (!active) return;
-        const app = res.application;
+
+        const app = appRes.application;
         setApplication(app);
+        setDistricts(districtsRes.districts);
         setDisabilityStatus(app.disabilityStatus);
         setRequiresScribe(app.requiresScribe);
+
         const prefs = app.districtPreferences;
-        setDistrict1(prefs.find((p) => p.preferenceRank === 1)?.district ?? '');
-        setDistrict2(prefs.find((p) => p.preferenceRank === 2)?.district ?? '');
-        setDistrict3(prefs.find((p) => p.preferenceRank === 3)?.district ?? '');
+        setDistrictId1(prefs.find((p) => p.preferenceRank === 1)?.districtId ?? '');
+        setDistrictId2(prefs.find((p) => p.preferenceRank === 2)?.districtId ?? '');
+        setDistrictId3(prefs.find((p) => p.preferenceRank === 3)?.districtId ?? '');
       } catch (err) {
         if (active) setError(err);
       } finally {
@@ -46,10 +57,10 @@ export function ApplicationFormPage() {
   }, [id]);
 
   const buildPreferences = () => {
-    const prefs: Array<{ district: string; preferenceRank: number }> = [];
-    if (district1.trim()) prefs.push({ district: district1.trim(), preferenceRank: 1 });
-    if (district2.trim()) prefs.push({ district: district2.trim(), preferenceRank: 2 });
-    if (district3.trim()) prefs.push({ district: district3.trim(), preferenceRank: 3 });
+    const prefs: Array<{ districtId: string; preferenceRank: number }> = [];
+    if (districtId1) prefs.push({ districtId: districtId1, preferenceRank: 1 });
+    if (districtId2) prefs.push({ districtId: districtId2, preferenceRank: 2 });
+    if (districtId3) prefs.push({ districtId: districtId3, preferenceRank: 3 });
     return prefs;
   };
 
@@ -141,39 +152,70 @@ export function ApplicationFormPage() {
           <label htmlFor="app-scribe">Requires Scribe Assistance</label>
         </div>
 
-        <h3>District Preferences (3 distinct districts required before submission)</h3>
+        <h3>Examination District Preferences</h3>
+        <p className="muted">
+          Select 3 distinct examination districts in order of preference (independent of your
+          residential district).
+        </p>
 
         <div className="field">
           <label htmlFor="pref-1">Preference 1 (Highest Priority)</label>
-          <input
+          <select
             id="pref-1"
-            type="text"
-            value={district1}
-            onChange={(e) => setDistrict1(e.target.value)}
-            placeholder="e.g. Bengaluru Urban"
-          />
+            value={districtId1}
+            onChange={(e) => setDistrictId1(e.target.value)}
+          >
+            <option value="">Select district for Preference 1</option>
+            {districts.map((dist) => (
+              <option
+                key={dist.id}
+                value={dist.id}
+                disabled={dist.id === districtId2 || dist.id === districtId3}
+              >
+                {dist.name}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="field">
           <label htmlFor="pref-2">Preference 2</label>
-          <input
+          <select
             id="pref-2"
-            type="text"
-            value={district2}
-            onChange={(e) => setDistrict2(e.target.value)}
-            placeholder="e.g. Mysuru"
-          />
+            value={districtId2}
+            onChange={(e) => setDistrictId2(e.target.value)}
+          >
+            <option value="">Select district for Preference 2</option>
+            {districts.map((dist) => (
+              <option
+                key={dist.id}
+                value={dist.id}
+                disabled={dist.id === districtId1 || dist.id === districtId3}
+              >
+                {dist.name}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="field">
           <label htmlFor="pref-3">Preference 3</label>
-          <input
+          <select
             id="pref-3"
-            type="text"
-            value={district3}
-            onChange={(e) => setDistrict3(e.target.value)}
-            placeholder="e.g. Mangaluru"
-          />
+            value={districtId3}
+            onChange={(e) => setDistrictId3(e.target.value)}
+          >
+            <option value="">Select district for Preference 3</option>
+            {districts.map((dist) => (
+              <option
+                key={dist.id}
+                value={dist.id}
+                disabled={dist.id === districtId1 || dist.id === districtId2}
+              >
+                {dist.name}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="btn-row">

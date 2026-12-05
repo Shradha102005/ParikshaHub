@@ -165,4 +165,10 @@ npm run typecheck
 | RabbitMQ AMQP / Management | `amqp://localhost:5672` / `http://localhost:15672` | `5672` / `15672` |
 | MinIO S3 API / Console | `http://localhost:9000` / `http://localhost:9001` | `9000` / `9001` |
 
-See [docs/architecture.md](docs/architecture.md) and [docs/api-phase2.md](docs/api-phase2.md) for detailed architecture, database models, outbox design, and API documentation.
+See [docs/architecture.md](docs/architecture.md), [docs/api-phase2.md](docs/api-phase2.md), and [docs/payments.md](docs/payments.md) for detailed architecture, database models, outbox design, payment state machine, and API documentation.
+
+### Run Mandatory Payment Scenario 1
+
+```powershell
+npm run scenario:1
+```

@@ -1,32 +1,69 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api, type ApplicationRecord } from '../api/client.ts';
+import {
+  api,
+  type ApplicationPaymentSummary,
+  type ApplicationRecord,
+  type PaymentStatus,
+} from '../api/client.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
+
+function paymentBadgeClass(status: PaymentStatus): string {
+  switch (status) {
+    case 'SUCCESS':
+      return 'badge-paid';
+    case 'WAIVED':
+      return 'badge-waived';
+    case 'FAILED':
+      return 'badge-failed';
+    case 'RECONCILIATION_REQUIRED':
+      return 'badge-reconcile';
+    default:
+      return 'badge-pending';
+  }
+}
+
+function formatInrFromPaise(paise: number): string {
+  return `₹${(paise / 100).toFixed(0)}`;
+}
+
+function createIdempotencyKey(): string {
+  return typeof crypto !== 'undefined' && crypto.randomUUID
+    ? `pay_${crypto.randomUUID()}`
+    : `pay_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [application, setApplication] = useState<ApplicationRecord | null>(null);
+  const [paymentSummary, setPaymentSummary] = useState<ApplicationPaymentSummary | null>(null);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createIdempotencyKey());
   const [loading, setLoading] = useState(true);
+  const [paying, setPaying] = useState(false);
+  const [refreshingPayment, setRefreshingPayment] = useState(false);
+  const [simulating, setSimulating] = useState(false);
+  const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
 
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      if (!id) return;
-      try {
-        const res = await api.getApplication(id);
-        if (active) setApplication(res.application);
-      } catch (err) {
-        if (active) setError(err);
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
-    return () => {
-      active = false;
-    };
+  const loadData = useCallback(async () => {
+    if (!id) return;
+    try {
+      const [appRes, payRes] = await Promise.all([
+        api.getApplication(id),
+        api.getApplicationPayment(id, false),
+      ]);
+      setApplication(appRes.application);
+      setPaymentSummary(payRes);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoading(false);
+    }
   }, [id]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   const handleDownload = async (docId: string, fileName: string) => {
     setError(null);
@@ -34,6 +71,68 @@ export function ApplicationDetailPage() {
       await api.downloadDocument(docId, fileName);
     } catch (err) {
       setError(err);
+    }
+  };
+
+  const handlePay = async () => {
+    if (!id) return;
+    setError(null);
+    setPaymentMessage(null);
+    setPaying(true);
+    try {
+      const res = await api.initiatePayment(id, idempotencyKey);
+      const refreshed = await api.getApplicationPayment(id, false);
+      setPaymentSummary(refreshed);
+      setPaymentMessage(
+        res.idempotentReplay
+          ? 'Returned existing payment attempt safely.'
+          : 'Payment initiated. Waiting for gateway confirmation.',
+      );
+    } catch (err) {
+      setError(err);
+    } finally {
+      setPaying(false);
+    }
+  };
+
+  const handleRefreshPayment = async () => {
+    if (!id) return;
+    setError(null);
+    setPaymentMessage(null);
+    setRefreshingPayment(true);
+    try {
+      const refreshed = await api.getApplicationPayment(id, true);
+      setPaymentSummary(refreshed);
+      if (refreshed.payment?.status === 'FAILED') {
+        setIdempotencyKey(createIdempotencyKey());
+      }
+      setPaymentMessage('Payment status refreshed from backend.');
+    } catch (err) {
+      setError(err);
+    } finally {
+      setRefreshingPayment(false);
+    }
+  };
+
+  const handleSimulator = async (
+    action: 'success' | 'failure' | 'timeout' | 'duplicate-callback',
+  ) => {
+    if (!id || !paymentSummary?.payment) return;
+    setError(null);
+    setPaymentMessage(null);
+    setSimulating(true);
+    try {
+      await api.simulatePaymentAction(paymentSummary.payment.id, action);
+      const refreshed = await api.getApplicationPayment(id, false);
+      setPaymentSummary(refreshed);
+      if (refreshed.payment?.status === 'FAILED') {
+        setIdempotencyKey(createIdempotencyKey());
+      }
+      setPaymentMessage(`Simulator executed "${action}".`);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setSimulating(false);
     }
   };
 
@@ -45,117 +144,324 @@ export function ApplicationDetailPage() {
     );
   }
 
+  const payment = paymentSummary?.payment ?? null;
+  const canPay =
+    application?.status === 'SUBMITTED' &&
+    !paymentSummary?.waived &&
+    (!payment || payment.status === 'FAILED');
+
   return (
-    <div className="card">
-      <h1>Application Status & Details</h1>
-      <ErrorBanner error={error} />
+    <div>
+      <div className="card">
+        <h1>Application Status & Details</h1>
+        <ErrorBanner error={error} />
 
-      {application && (
-        <>
-          <table className="kv-table">
-            <tbody>
-              <tr>
-                <th>Application ID</th>
-                <td>
-                  <code>{application.id}</code>
-                </td>
-              </tr>
-              <tr>
-                <th>Recruitment</th>
-                <td>{application.recruitment.title}</td>
-              </tr>
-              <tr>
-                <th>Status</th>
-                <td>
-                  <span
-                    className={`badge ${
-                      application.status === 'SUBMITTED' ? 'badge-submitted' : 'badge-draft'
-                    }`}
+        {application && (
+          <>
+            <table className="kv-table">
+              <tbody>
+                <tr>
+                  <th>Application ID</th>
+                  <td>
+                    <code>{application.id}</code>
+                  </td>
+                </tr>
+                <tr>
+                  <th>Recruitment</th>
+                  <td>{application.recruitment.title}</td>
+                </tr>
+                <tr>
+                  <th>Status</th>
+                  <td>
+                    <span
+                      className={`badge ${
+                        application.status === 'SUBMITTED' ? 'badge-submitted' : 'badge-draft'
+                      }`}
+                    >
+                      {application.status}
+                    </span>
+                  </td>
+                </tr>
+                <tr>
+                  <th>Reference Number</th>
+                  <td>
+                    {application.referenceNumber ? (
+                      <code>{application.referenceNumber}</code>
+                    ) : (
+                      'Assigned upon final submission'
+                    )}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Submitted At</th>
+                  <td>
+                    {application.submittedAt
+                      ? new Date(application.submittedAt).toLocaleString()
+                      : 'Not submitted yet'}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Disability / Scribe</th>
+                  <td>
+                    Disability: {application.disabilityStatus ? 'Yes' : 'No'} | Scribe:{' '}
+                    {application.requiresScribe ? 'Yes' : 'No'}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            <h3>District Preferences</h3>
+            {application.districtPreferences.length === 0 ? (
+              <p className="muted">No district preferences saved yet.</p>
+            ) : (
+              <ol>
+                {application.districtPreferences.map((pref) => (
+                  <li key={pref.preferenceRank}>
+                    Rank {pref.preferenceRank}: {pref.district}
+                  </li>
+                ))}
+              </ol>
+            )}
+
+            <h3>Documents</h3>
+            {application.documents.length === 0 ? (
+              <p className="muted">No documents uploaded yet.</p>
+            ) : (
+              <ul>
+                {application.documents.map((doc) => (
+                  <li key={doc.id} style={{ marginBottom: '0.4rem' }}>
+                    <strong>{doc.documentType}</strong>: {doc.fileName} (
+                    {Math.round(doc.fileSize / 1024)} KB){' '}
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => void handleDownload(doc.id, doc.fileName)}
+                    >
+                      Download
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="btn-row" style={{ marginTop: '1rem' }}>
+              {application.status === 'DRAFT' && (
+                <>
+                  <Link to={`/applications/${application.id}/edit`} className="btn">
+                    Continue Editing Draft
+                  </Link>
+                  <Link
+                    to={`/applications/${application.id}/documents`}
+                    className="btn btn-secondary"
                   >
-                    {application.status}
-                  </span>
-                </td>
-              </tr>
-              <tr>
-                <th>Reference Number</th>
-                <td>
-                  {application.referenceNumber ? (
-                    <code>{application.referenceNumber}</code>
-                  ) : (
-                    'Assigned upon final submission'
-                  )}
-                </td>
-              </tr>
-              <tr>
-                <th>Submitted At</th>
-                <td>
-                  {application.submittedAt
-                    ? new Date(application.submittedAt).toLocaleString()
-                    : 'Not submitted yet'}
-                </td>
-              </tr>
-              <tr>
-                <th>Disability / Scribe</th>
-                <td>
-                  Disability: {application.disabilityStatus ? 'Yes' : 'No'} | Scribe:{' '}
-                  {application.requiresScribe ? 'Yes' : 'No'}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                    Upload Documents
+                  </Link>
+                  <Link
+                    to={`/applications/${application.id}/review`}
+                    className="btn btn-secondary"
+                  >
+                    Review & Submit
+                  </Link>
+                </>
+              )}
+              <Link to="/dashboard" className="btn btn-secondary">
+                Back to Dashboard
+              </Link>
+            </div>
+          </>
+        )}
+      </div>
 
-          <h3>District Preferences</h3>
-          {application.districtPreferences.length === 0 ? (
-            <p className="muted">No district preferences saved yet.</p>
-          ) : (
-            <ol>
-              {application.districtPreferences.map((pref) => (
-                <li key={pref.preferenceRank}>
-                  Rank {pref.preferenceRank}: {pref.district}
-                </li>
-              ))}
-            </ol>
+      {paymentSummary && (
+        <div className="card">
+          <h2>Examination Fee & Payment</h2>
+
+          {paymentMessage && (
+            <div className="alert alert-info" role="status">
+              {paymentMessage}
+            </div>
           )}
 
-          <h3>Documents</h3>
-          {application.documents.length === 0 ? (
-            <p className="muted">No documents uploaded yet.</p>
-          ) : (
-            <ul>
-              {application.documents.map((doc) => (
-                <li key={doc.id} style={{ marginBottom: '0.4rem' }}>
-                  <strong>{doc.documentType}</strong>: {doc.fileName} ({Math.round(doc.fileSize / 1024)} KB){' '}
+          <p>
+            Examination Fee: <strong>{formatInrFromPaise(paymentSummary.feeAmount)}</strong>{' '}
+            ({paymentSummary.currency})
+          </p>
+
+          {paymentSummary.waived && paymentSummary.feeWaiver && (
+            <div className="alert alert-success">
+              <strong>Fee Waived ({formatInrFromPaise(0)} payable):</strong>{' '}
+              {paymentSummary.feeWaiver.reason}
+            </div>
+          )}
+
+          {application?.status === 'DRAFT' && !paymentSummary.waived && (
+            <div className="alert alert-info">
+              Submit your application first before paying the examination fee.
+            </div>
+          )}
+
+          {payment && (
+            <table className="kv-table" style={{ marginBottom: '1rem' }}>
+              <tbody>
+                <tr>
+                  <th>Payment Status</th>
+                  <td>
+                    <span className={`badge ${paymentBadgeClass(payment.status)}`}>
+                      {payment.status}
+                    </span>
+                  </td>
+                </tr>
+                <tr>
+                  <th>Payment ID</th>
+                  <td>
+                    <code>{payment.id}</code>
+                  </td>
+                </tr>
+                <tr>
+                  <th>Gateway Order Reference</th>
+                  <td>
+                    <code>{payment.gatewayOrderId}</code>
+                  </td>
+                </tr>
+                <tr>
+                  <th>Gateway Transaction Reference</th>
+                  <td>
+                    {payment.gatewayPaymentId ? (
+                      <code>{payment.gatewayPaymentId}</code>
+                    ) : (
+                      'Pending gateway confirmation'
+                    )}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Amount</th>
+                  <td>
+                    {formatInrFromPaise(payment.amount)} ({payment.currency})
+                  </td>
+                </tr>
+                <tr>
+                  <th>Created At</th>
+                  <td>{new Date(payment.createdAt).toLocaleString()}</td>
+                </tr>
+                <tr>
+                  <th>Paid / Settled At</th>
+                  <td>
+                    {payment.paidAt
+                      ? new Date(payment.paidAt).toLocaleString()
+                      : 'Not settled yet'}
+                  </td>
+                </tr>
+                {payment.reconciliationNote && (
+                  <tr>
+                    <th>Notes</th>
+                    <td>{payment.reconciliationNote}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {payment &&
+            (payment.status === 'PENDING' ||
+              payment.status === 'CREATED' ||
+              payment.status === 'RECONCILIATION_REQUIRED') && (
+              <div className="alert alert-info">
+                Payment confirmation is pending with the gateway. If the gateway timed out or
+                confirmation was delayed, do not pay again — click Refresh Payment Status below.
+              </div>
+            )}
+
+          {payment?.status === 'SUCCESS' && (
+            <div className="alert alert-success">
+              Examination fee payment confirmed. No further payment is required.
+            </div>
+          )}
+
+          {payment?.status === 'FAILED' && (
+            <div className="alert alert-error">
+              Your previous payment attempt failed. You may initiate a fresh payment attempt.
+            </div>
+          )}
+
+          <div className="btn-row">
+            {canPay && (
+              <button
+                type="button"
+                className="btn"
+                disabled={paying}
+                onClick={() => void handlePay()}
+              >
+                {paying
+                  ? 'Initiating Payment...'
+                  : `Pay ${formatInrFromPaise(paymentSummary.feeAmount)}`}
+              </button>
+            )}
+            {payment && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={refreshingPayment}
+                onClick={() => void handleRefreshPayment()}
+              >
+                {refreshingPayment ? 'Refreshing...' : 'Refresh Payment Status'}
+              </button>
+            )}
+          </div>
+
+          {import.meta.env.DEV &&
+            payment &&
+            (payment.status === 'PENDING' || payment.status === 'SUCCESS') && (
+              <div
+                style={{
+                  marginTop: '1rem',
+                  paddingTop: '0.85rem',
+                  borderTop: '1px solid #e2e8f0',
+                }}
+              >
+                <p className="muted" style={{ marginTop: 0 }}>
+                  <strong>Development Gateway Simulator:</strong>
+                </p>
+                <div className="btn-row">
+                  {payment.status === 'PENDING' && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={simulating}
+                        onClick={() => void handleSimulator('success')}
+                      >
+                        Simulate Success
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={simulating}
+                        onClick={() => void handleSimulator('timeout')}
+                      >
+                        Simulate Timeout
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={simulating}
+                        onClick={() => void handleSimulator('failure')}
+                      >
+                        Simulate Failure
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => void handleDownload(doc.id, doc.fileName)}
+                    disabled={simulating}
+                    onClick={() => void handleSimulator('duplicate-callback')}
                   >
-                    Download
+                    Simulate Duplicate Callback
                   </button>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <div className="btn-row" style={{ marginTop: '1rem' }}>
-            {application.status === 'DRAFT' && (
-              <>
-                <Link to={`/applications/${application.id}/edit`} className="btn">
-                  Continue Editing Draft
-                </Link>
-                <Link to={`/applications/${application.id}/documents`} className="btn btn-secondary">
-                  Upload Documents
-                </Link>
-                <Link to={`/applications/${application.id}/review`} className="btn btn-secondary">
-                  Review & Submit
-                </Link>
-              </>
+                </div>
+              </div>
             )}
-            <Link to="/dashboard" className="btn btn-secondary">
-              Back to Dashboard
-            </Link>
-          </div>
-        </>
+        </div>
       )}
     </div>
   );

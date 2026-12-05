@@ -72,6 +72,10 @@ async function main(): Promise<void> {
     jwtExpiresIn: config.jwtExpiresIn,
     storage: minioStorage,
     onApplicationSubmitted: () => outboxPublisher.trigger(),
+    examinationFeePaise: config.examinationFeePaise,
+    paymentWebhookSecret: config.paymentWebhookSecret,
+    paymentAdminSecret: config.paymentAdminSecret,
+    enablePaymentSimulator: config.nodeEnv === 'development' || config.nodeEnv === 'test',
   });
 
   const server = app.listen(config.port, () => {

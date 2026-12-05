@@ -29,6 +29,7 @@ import {
   updateApplicationSchema,
   validateBody,
   validateDistrictPreferences,
+  type DistrictPreferenceInput,
 } from '../validation.js';
 
 export interface ApplicationRouterDeps {
@@ -54,6 +55,10 @@ const applicationInclude = {
       gender: true,
       address: true,
       category: true,
+      stateId: true,
+      districtId: true,
+      state: { select: { id: true, country: true, name: true, code: true } },
+      district: { select: { id: true, stateId: true, name: true, code: true } },
     },
   },
 };
@@ -63,17 +68,60 @@ const REQUIRED_DOCUMENTS: DocumentType[] = [
   DocumentType.IDENTITY_PROOF,
 ];
 
+interface ResolvedDistrictPreference {
+  districtId: string;
+  district: string;
+  preferenceRank: number;
+}
+
+async function resolveDistrictPreferences(
+  db: PrismaClient | Prisma.TransactionClient,
+  preferences: DistrictPreferenceInput[],
+  options: { requireAllThree: boolean },
+): Promise<ResolvedDistrictPreference[]> {
+  const validated = validateDistrictPreferences(preferences, options);
+  if (validated.length === 0) {
+    return [];
+  }
+
+  const districtIds = validated.map((p) => p.districtId);
+  const foundDistricts = await db.district.findMany({
+    where: {
+      id: { in: districtIds },
+      isActive: true,
+      state: { isActive: true },
+    },
+    select: { id: true, name: true },
+  });
+
+  const districtMap = new Map(foundDistricts.map((d) => [d.id, d.name]));
+  const missingIds = districtIds.filter((id) => !districtMap.has(id));
+  if (missingIds.length > 0) {
+    throw new BadRequestError(
+      `Invalid or unknown districtId: ${missingIds.join(', ')}`,
+      { invalidDistrictIds: missingIds },
+    );
+  }
+
+  return validated.map((pref) => ({
+    districtId: pref.districtId,
+    district: districtMap.get(pref.districtId)!,
+    preferenceRank: pref.preferenceRank,
+  }));
+}
+
 export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
   const router = Router();
   const authenticate = createAuthMiddleware(deps.jwtSecret, deps.prisma);
+  const requireCandidate = requireRole(Role.CANDIDATE);
 
-  router.use(authenticate, requireRole(Role.CANDIDATE));
-
-  router.post('/', async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/', authenticate, requireCandidate, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const input = validateBody(createApplicationSchema, req.body);
       const preferences = input.districtPreferences
-        ? validateDistrictPreferences(input.districtPreferences, { requireAllThree: false })
+        ? await resolveDistrictPreferences(deps.prisma, input.districtPreferences, {
+            requireAllThree: false,
+          })
         : [];
 
       const profile = await deps.prisma.candidateProfile.findUnique({
@@ -120,6 +168,7 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
                 preferences.length > 0
                   ? {
                       create: preferences.map((pref) => ({
+                        districtId: pref.districtId,
                         district: pref.district,
                         preferenceRank: pref.preferenceRank,
                       })),
@@ -142,7 +191,7 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
     }
   });
 
-  router.get('/', async (req: Request, res: Response, next: NextFunction) => {
+  router.get('/', authenticate, requireCandidate, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const profile = await deps.prisma.candidateProfile.findUnique({
         where: { userId: req.auth!.userId },
@@ -164,7 +213,7 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
     }
   });
 
-  router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
+  router.get('/:id', authenticate, requireCandidate, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = parseUuid(req.params.id, 'applicationId');
       const application = await deps.prisma.application.findUnique({
@@ -185,14 +234,16 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
     }
   });
 
-  router.patch('/:id', async (req: Request, res: Response, next: NextFunction) => {
+  router.patch('/:id', authenticate, requireCandidate, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = parseUuid(req.params.id, 'applicationId');
       const input = validateBody(updateApplicationSchema, req.body);
 
-      const validatedPreferences =
+      const resolvedPreferences =
         input.districtPreferences !== undefined
-          ? validateDistrictPreferences(input.districtPreferences, { requireAllThree: false })
+          ? await resolveDistrictPreferences(deps.prisma, input.districtPreferences, {
+              requireAllThree: false,
+            })
           : undefined;
 
       const existing = await deps.prisma.application.findUnique({
@@ -213,14 +264,15 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
       }
 
       const updated = await deps.prisma.$transaction(async (tx) => {
-        if (validatedPreferences !== undefined) {
+        if (resolvedPreferences !== undefined) {
           await tx.applicationDistrictPreference.deleteMany({
             where: { applicationId: id },
           });
-          if (validatedPreferences.length > 0) {
+          if (resolvedPreferences.length > 0) {
             await tx.applicationDistrictPreference.createMany({
-              data: validatedPreferences.map((pref) => ({
+              data: resolvedPreferences.map((pref) => ({
                 applicationId: id,
+                districtId: pref.districtId,
                 district: pref.district,
                 preferenceRank: pref.preferenceRank,
               })),
@@ -248,7 +300,7 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
     }
   });
 
-  router.post('/:id/submit', async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/:id/submit', authenticate, requireCandidate, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = parseUuid(req.params.id, 'applicationId');
       const correlationId = req.header('x-correlation-id') ?? randomUUID();
@@ -289,9 +341,16 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
           );
         }
 
-        validateDistrictPreferences(
+        if (application.districtPreferences.some((pref) => !pref.districtId)) {
+          throw new BadRequestError(
+            'All district preferences must reference valid master district IDs',
+          );
+        }
+
+        await resolveDistrictPreferences(
+          tx,
           application.districtPreferences.map((pref) => ({
-            district: pref.district,
+            districtId: pref.districtId!,
             preferenceRank: pref.preferenceRank,
           })),
           { requireAllThree: true },

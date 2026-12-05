@@ -8,6 +8,13 @@ export const EVALUATION_API_URL =
 export type Role = 'CANDIDATE';
 export type RecruitmentStatus = 'DRAFT' | 'OPEN' | 'CLOSED';
 export type ApplicationStatus = 'DRAFT' | 'SUBMITTED';
+export type PaymentStatus =
+  | 'CREATED'
+  | 'PENDING'
+  | 'SUCCESS'
+  | 'FAILED'
+  | 'RECONCILIATION_REQUIRED'
+  | 'WAIVED';
 export type DocumentType =
   | 'PHOTOGRAPH'
   | 'IDENTITY_PROOF'
@@ -24,6 +31,22 @@ export interface UserAccount {
   updatedAt?: string;
 }
 
+export interface StateOption {
+  id: string;
+  country: string;
+  name: string;
+  code: string;
+  isActive: boolean;
+}
+
+export interface DistrictOption {
+  id: string;
+  stateId: string;
+  name: string;
+  code: string;
+  isActive: boolean;
+}
+
 export interface CandidateProfile {
   id: string;
   userId: string;
@@ -32,6 +55,10 @@ export interface CandidateProfile {
   gender: string | null;
   address: string | null;
   category: string | null;
+  stateId: string | null;
+  districtId: string | null;
+  state?: Pick<StateOption, 'id' | 'country' | 'name' | 'code'> | null;
+  district?: Pick<DistrictOption, 'id' | 'stateId' | 'name' | 'code'> | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -49,6 +76,7 @@ export interface Recruitment {
 
 export interface DistrictPreference {
   id?: string;
+  districtId: string | null;
   district: string;
   preferenceRank: number;
 }
@@ -79,6 +107,49 @@ export interface ApplicationRecord {
   districtPreferences: DistrictPreference[];
   documents: ApplicationDocument[];
   candidate: CandidateProfile;
+}
+
+export interface PaymentRecord {
+  id: string;
+  applicationId: string;
+  candidateId: string;
+  amount: number;
+  currency: string;
+  status: PaymentStatus;
+  gatewayOrderId: string;
+  gatewayPaymentId: string | null;
+  idempotencyKey: string;
+  reconciliationNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+  paidAt: string | null;
+  application?: {
+    id: string;
+    referenceNumber: string | null;
+    status: ApplicationStatus;
+    recruitment: { id: string; title: string; examinationFee: number };
+  };
+}
+
+export interface FeeWaiverRecord {
+  id: string;
+  applicationId: string;
+  candidateId: string;
+  eligibilityStatus: string;
+  reason: string;
+  approvedAt: string | null;
+  createdAt: string;
+}
+
+export interface ApplicationPaymentSummary {
+  applicationId: string;
+  applicationReference: string | null;
+  applicationStatus: ApplicationStatus;
+  feeAmount: number;
+  currency: string;
+  waived: boolean;
+  feeWaiver: FeeWaiverRecord | null;
+  payment: PaymentRecord | null;
 }
 
 export interface ApiValidationIssue {
@@ -204,11 +275,34 @@ export const api = {
     gender?: string | null;
     address?: string | null;
     category?: string | null;
+    stateId?: string | null;
+    districtId?: string | null;
   }) {
     return requestJson<{ account: UserAccount; profile: CandidateProfile }>('/candidates/me', {
       method: 'PATCH',
       body: JSON.stringify(body),
     });
+  },
+
+  listStates() {
+    return requestJson<{ states: StateOption[] }>('/locations/states', { method: 'GET' }, null);
+  },
+
+  listStateDistricts(stateId: string) {
+    return requestJson<{ state: StateOption; districts: DistrictOption[] }>(
+      `/locations/states/${stateId}/districts`,
+      { method: 'GET' },
+      null,
+    );
+  },
+
+  listDistricts(stateId?: string) {
+    const qs = stateId ? `?stateId=${encodeURIComponent(stateId)}` : '';
+    return requestJson<{ districts: DistrictOption[] }>(
+      `/locations/districts${qs}`,
+      { method: 'GET' },
+      null,
+    );
   },
 
   listRecruitments() {
@@ -231,7 +325,7 @@ export const api = {
     recruitmentId: string;
     disabilityStatus?: boolean;
     requiresScribe?: boolean;
-    districtPreferences?: Array<{ district: string; preferenceRank: number }>;
+    districtPreferences?: Array<{ districtId: string; preferenceRank: number }>;
   }) {
     return requestJson<{ application: ApplicationRecord }>('/applications', {
       method: 'POST',
@@ -244,7 +338,7 @@ export const api = {
     body: {
       disabilityStatus?: boolean;
       requiresScribe?: boolean;
-      districtPreferences?: Array<{ district: string; preferenceRank: number }>;
+      districtPreferences?: Array<{ districtId: string; preferenceRank: number }>;
     },
   ) {
     return requestJson<{ application: ApplicationRecord }>(`/applications/${id}`, {
@@ -289,5 +383,41 @@ export const api = {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+  },
+
+  initiatePayment(applicationId: string, idempotencyKey: string) {
+    return requestJson<{ payment: PaymentRecord; idempotentReplay: boolean }>(
+      `/applications/${applicationId}/payments`,
+      {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify({}),
+      },
+    );
+  },
+
+  getApplicationPayment(applicationId: string, refresh = false) {
+    const qs = refresh ? '?refresh=true' : '';
+    return requestJson<ApplicationPaymentSummary>(
+      `/applications/${applicationId}/payment${qs}`,
+    );
+  },
+
+  listPayments() {
+    return requestJson<{ payments: PaymentRecord[] }>('/payments');
+  },
+
+  simulatePaymentAction(
+    paymentId: string,
+    action: 'success' | 'failure' | 'timeout' | 'duplicate-callback',
+  ) {
+    return requestJson<Record<string, unknown>>(
+      `/simulator/payments/${paymentId}/${action}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+      null,
+    );
   },
 };

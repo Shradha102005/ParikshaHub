@@ -105,6 +105,11 @@ const optionalTrimmedString = (max: number) =>
     z.string().trim().max(max).nullable().optional(),
   );
 
+const optionalUuid = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+  uuidSchema.nullable().optional(),
+);
+
 export const updateProfileSchema = z
   .object({
     fullName: z
@@ -118,16 +123,14 @@ export const updateProfileSchema = z
     gender: optionalTrimmedString(40),
     address: optionalTrimmedString(500),
     category: optionalTrimmedString(40),
+    stateId: optionalUuid,
+    districtId: optionalUuid,
   })
   .strict();
 
 export const districtPreferenceInputSchema = z
   .object({
-    district: z
-      .string({ required_error: 'district is required' })
-      .trim()
-      .min(2, 'district must be at least 2 characters')
-      .max(80, 'district must not exceed 80 characters'),
+    districtId: uuidSchema,
     preferenceRank: z
       .number({ required_error: 'preferenceRank is required' })
       .int('preferenceRank must be an integer')
@@ -153,7 +156,7 @@ export function validateDistrictPreferences(
   }
 
   const seenRanks = new Set<number>();
-  const seenDistricts = new Set<string>();
+  const seenDistrictIds = new Set<string>();
 
   for (const pref of preferences) {
     if (![1, 2, 3].includes(pref.preferenceRank)) {
@@ -164,11 +167,10 @@ export function validateDistrictPreferences(
     }
     seenRanks.add(pref.preferenceRank);
 
-    const normalizedDistrict = pref.district.trim().toLowerCase();
-    if (seenDistricts.has(normalizedDistrict)) {
-      throw new BadRequestError(`Duplicate district preference: ${pref.district}`);
+    if (seenDistrictIds.has(pref.districtId)) {
+      throw new BadRequestError(`Duplicate district preference: ${pref.districtId}`);
     }
-    seenDistricts.add(normalizedDistrict);
+    seenDistrictIds.add(pref.districtId);
   }
 
   if (options.requireAllThree) {

@@ -1,4 +1,5 @@
 import { PrismaClient, RecruitmentStatus } from '../generated/prisma/index.js';
+import { seedGeography } from './geography.js';
 
 const DEFAULT_RECRUITMENT_ID = '11111111-1111-4111-8111-111111111101';
 
@@ -13,6 +14,8 @@ async function main(): Promise<void> {
   });
 
   try {
+    const geography = await seedGeography(prisma);
+
     const now = new Date();
     const startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     const endDate = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
@@ -47,7 +50,9 @@ async function main(): Promise<void> {
         timestamp: new Date().toISOString(),
         level: 'info',
         service: 'application-service-seed',
-        message: 'Seeded initial recruitment record',
+        message: 'Seeded geography master data and initial recruitment record',
+        stateId: geography.stateId,
+        districtCount: geography.districtCount,
         recruitmentId: recruitment.id,
         title: recruitment.title,
         status: recruitment.status,

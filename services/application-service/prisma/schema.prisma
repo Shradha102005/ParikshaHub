@@ -35,12 +35,67 @@ enum OutboxStatus {
   PUBLISHED
 }
 
+enum PaymentStatus {
+  CREATED
+  PENDING
+  SUCCESS
+  FAILED
+  RECONCILIATION_REQUIRED
+  WAIVED
+}
+
+enum PaymentAttemptStatus {
+  INITIATED
+  PENDING
+  SUCCESS
+  FAILED
+  TIMEOUT
+}
+
+enum CallbackProcessingStatus {
+  RECEIVED
+  PROCESSED
+  DUPLICATE_IGNORED
+  CONFLICT_RECONCILIATION
+  REJECTED_DOWNGRADE
+  LATE_AFTER_SUCCESS
+  FAILED
+}
+
 model ServiceMetadata {
   id          String   @id @default(cuid())
   serviceName String   @unique
   phase       String
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+model State {
+  id                String             @id @default(uuid()) @db.Uuid
+  country           String             @default("India")
+  name              String             @unique
+  code              String             @unique
+  isActive          Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  districts         District[]
+  candidateProfiles CandidateProfile[]
+}
+
+model District {
+  id                     String                          @id @default(uuid()) @db.Uuid
+  stateId                String                          @db.Uuid
+  state                  State                           @relation(fields: [stateId], references: [id], onDelete: Restrict)
+  name                   String
+  code                   String                          @unique
+  isActive               Boolean                         @default(true)
+  createdAt              DateTime                        @default(now())
+  updatedAt              DateTime                        @updatedAt
+  candidateProfiles      CandidateProfile[]
+  applicationPreferences ApplicationDistrictPreference[]
+
+  @@unique([stateId, name])
+  @@index([stateId])
 }
 
 model User {
@@ -64,9 +119,18 @@ model CandidateProfile {
   gender       String?
   address      String?
   category     String?
+  stateId      String?       @db.Uuid
+  state        State?        @relation(fields: [stateId], references: [id], onDelete: SetNull)
+  districtId   String?       @db.Uuid
+  district     District?     @relation(fields: [districtId], references: [id], onDelete: SetNull)
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   applications Application[]
+  payments     Payment[]
+  feeWaivers   FeeWaiver[]
+
+  @@index([stateId])
+  @@index([districtId])
 }
 
 model Recruitment {
@@ -98,6 +162,8 @@ model Application {
   updatedAt           DateTime                        @updatedAt
   districtPreferences ApplicationDistrictPreference[]
   documents           ApplicationDocument[]
+  payments            Payment[]
+  feeWaiver           FeeWaiver?
 
   @@unique([candidateId, recruitmentId])
   @@index([candidateId])
@@ -108,12 +174,16 @@ model ApplicationDistrictPreference {
   id             String      @id @default(uuid()) @db.Uuid
   applicationId  String      @db.Uuid
   application    Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  districtId     String?     @db.Uuid
+  districtRef    District?   @relation(fields: [districtId], references: [id], onDelete: Restrict)
   district       String
   preferenceRank Int
 
+  @@unique([applicationId, districtId])
   @@unique([applicationId, district])
   @@unique([applicationId, preferenceRank])
   @@index([applicationId])
+  @@index([districtId])
 }
 
 model ApplicationDocument {
@@ -142,4 +212,72 @@ model OutboxEvent {
 
   @@index([status, createdAt])
   @@index([aggregateId])
+}
+
+model Payment {
+  id                 String                 @id @default(uuid()) @db.Uuid
+  applicationId      String                 @db.Uuid
+  application        Application            @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  candidateId        String                 @db.Uuid
+  candidate          CandidateProfile       @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  amount             Int
+  currency           String                 @default("INR")
+  status             PaymentStatus          @default(CREATED)
+  gatewayOrderId     String                 @unique
+  gatewayPaymentId   String?
+  idempotencyKey     String                 @unique
+  reconciliationNote String?
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+  paidAt             DateTime?
+  attempts           PaymentAttempt[]
+  callbackEvents     PaymentCallbackEvent[]
+
+  @@index([applicationId])
+  @@index([candidateId])
+  @@index([status])
+}
+
+model PaymentAttempt {
+  id               String               @id @default(uuid()) @db.Uuid
+  paymentId        String               @db.Uuid
+  payment          Payment              @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  gatewayReference String
+  attemptNumber    Int
+  status           PaymentAttemptStatus
+  failureReason    String?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  @@unique([paymentId, attemptNumber])
+  @@index([paymentId])
+}
+
+model PaymentCallbackEvent {
+  id               String                   @id @default(uuid()) @db.Uuid
+  gatewayEventId   String                   @unique
+  gatewayPaymentId String?
+  paymentId        String                   @db.Uuid
+  payment          Payment                  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  receivedStatus   String
+  processedAt      DateTime?
+  processingStatus CallbackProcessingStatus @default(RECEIVED)
+  payloadHash      String
+  createdAt        DateTime                 @default(now())
+
+  @@index([paymentId])
+}
+
+model FeeWaiver {
+  id                String           @id @default(uuid()) @db.Uuid
+  applicationId     String           @unique @db.Uuid
+  application       Application      @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  candidateId       String           @db.Uuid
+  candidate         CandidateProfile @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  eligibilityStatus String
+  reason            String
+  approvedAt        DateTime?
+  createdAt         DateTime         @default(now())
+
+  @@index([candidateId])
 }

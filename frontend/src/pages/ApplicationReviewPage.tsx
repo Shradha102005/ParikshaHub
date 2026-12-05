@@ -80,6 +80,14 @@ export function ApplicationReviewPage() {
                 </td>
               </tr>
               <tr>
+                <th>Residential Location</th>
+                <td>
+                  {application.candidate.state || application.candidate.district
+                    ? `${application.candidate.district?.name ?? 'N/A'}, ${application.candidate.state?.name ?? 'N/A'}`
+                    : 'Not specified'}
+                </td>
+              </tr>
+              <tr>
                 <th>Disability / Scribe</th>
                 <td>
                   Disability: {application.disabilityStatus ? 'Yes' : 'No'} | Scribe:{' '}
