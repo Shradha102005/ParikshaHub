@@ -1,0 +1,21 @@
+{
+  "name": "@parikshahub/scoring-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@parikshahub/config": "*",
+    "@parikshahub/contracts": "*",
+    "@parikshahub/messaging": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

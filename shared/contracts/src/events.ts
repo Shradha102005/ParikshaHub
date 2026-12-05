@@ -1,0 +1,166 @@
+import { randomUUID } from 'node:crypto';
+
+export const EVENT_EXCHANGE_DEFAULT = 'parikshahub.events';
+
+export const EVENT_TYPES = {
+  APPLICATION_SUBMITTED: 'ApplicationSubmitted',
+} as const;
+
+export const EVENT_ROUTING_KEYS = {
+  APPLICATION_SUBMITTED_V1: 'ApplicationSubmitted.v1',
+} as const;
+
+export interface EventEnvelope<TPayload = unknown> {
+  eventId: string;
+  eventType: string;
+  eventVersion: string;
+  timestamp: string;
+  correlationId: string;
+  payload: TPayload;
+}
+
+export interface ApplicationSubmittedV1Payload {
+  applicationId: string;
+  candidateId: string;
+  examId: string;
+  submittedAt: string;
+}
+
+export class EventValidationError extends Error {
+  public readonly details: string[];
+
+  constructor(message: string, details: string[] = []) {
+    super(message);
+    this.name = 'EventValidationError';
+    this.details = details;
+  }
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isValidIsoTimestamp(value: string): boolean {
+  const parsed = Date.parse(value);
+  return !Number.isNaN(parsed) && value.includes('T');
+}
+
+export function validateEventEnvelope<TPayload = unknown>(
+  input: unknown,
+): EventEnvelope<TPayload> {
+  if (!isPlainObject(input)) {
+    throw new EventValidationError('Event envelope must be a JSON object', [
+      'envelope must be an object',
+    ]);
+  }
+
+  const errors: string[] = [];
+
+  if (!isNonEmptyString(input.eventId)) {
+    errors.push('eventId must be a non-empty string');
+  }
+
+  if (!isNonEmptyString(input.eventType)) {
+    errors.push('eventType must be a non-empty string');
+  }
+
+  if (!isNonEmptyString(input.eventVersion)) {
+    errors.push('eventVersion must be a non-empty string (e.g. "v1")');
+  }
+
+  if (!isNonEmptyString(input.timestamp) || !isValidIsoTimestamp(input.timestamp)) {
+    errors.push('timestamp must be a valid ISO-8601 string');
+  }
+
+  if (!isNonEmptyString(input.correlationId)) {
+    errors.push('correlationId must be a non-empty string');
+  }
+
+  if (input.payload === undefined || input.payload === null || !isPlainObject(input.payload)) {
+    errors.push('payload must be a non-null object');
+  }
+
+  if (errors.length > 0) {
+    throw new EventValidationError(
+      `Invalid event envelope: ${errors.join('; ')}`,
+      errors,
+    );
+  }
+
+  return {
+    eventId: input.eventId as string,
+    eventType: input.eventType as string,
+    eventVersion: input.eventVersion as string,
+    timestamp: input.timestamp as string,
+    correlationId: input.correlationId as string,
+    payload: input.payload as TPayload,
+  };
+}
+
+export function validateApplicationSubmittedV1Payload(
+  input: unknown,
+): ApplicationSubmittedV1Payload {
+  if (!isPlainObject(input)) {
+    throw new EventValidationError('ApplicationSubmitted.v1 payload must be an object');
+  }
+
+  const errors: string[] = [];
+  if (!isNonEmptyString(input.applicationId)) {
+    errors.push('payload.applicationId must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.candidateId)) {
+    errors.push('payload.candidateId must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.examId)) {
+    errors.push('payload.examId must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.submittedAt) || !isValidIsoTimestamp(input.submittedAt)) {
+    errors.push('payload.submittedAt must be a valid ISO-8601 string');
+  }
+
+  if (errors.length > 0) {
+    throw new EventValidationError(
+      `Invalid ApplicationSubmitted.v1 payload: ${errors.join('; ')}`,
+      errors,
+    );
+  }
+
+  return {
+    applicationId: input.applicationId as string,
+    candidateId: input.candidateId as string,
+    examId: input.examId as string,
+    submittedAt: input.submittedAt as string,
+  };
+}
+
+export interface CreateEventEnvelopeOptions<TPayload> {
+  eventType: string;
+  eventVersion: string;
+  payload: TPayload;
+  correlationId?: string;
+  eventId?: string;
+  timestamp?: string;
+}
+
+export function createEventEnvelope<TPayload>(
+  options: CreateEventEnvelopeOptions<TPayload>,
+): EventEnvelope<TPayload> {
+  const envelope: EventEnvelope<TPayload> = {
+    eventId: options.eventId ?? randomUUID(),
+    eventType: options.eventType,
+    eventVersion: options.eventVersion,
+    timestamp: options.timestamp ?? new Date().toISOString(),
+    correlationId: options.correlationId ?? randomUUID(),
+    payload: options.payload,
+  };
+
+  return validateEventEnvelope<TPayload>(envelope);
+}
+
+export function formatEventRoutingKey(eventType: string, eventVersion: string): string {
+  return `${eventType}.${eventVersion}`;
+}

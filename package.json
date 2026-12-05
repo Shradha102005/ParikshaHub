@@ -1,0 +1,42 @@
+{
+  "name": "parikshahub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ParikshaHub - Distributed Examination Management Platform",
+  "workspaces": [
+    "frontend",
+    "services/*",
+    "workers/*",
+    "shared/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@parikshahub/contracts --workspace=@parikshahub/config --workspace=@parikshahub/messaging",
+    "build:services": "npm run build --workspace=@parikshahub/application-service --workspace=@parikshahub/examination-service --workspace=@parikshahub/evaluation-service",
+    "build:workers": "npm run build --workspace=@parikshahub/admit-card-worker --workspace=@parikshahub/scoring-worker",
+    "build:frontend": "npm run build --workspace=@parikshahub/frontend",
+    "build": "npm run build:shared && npm run build:services && npm run build:workers && npm run build:frontend",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "prisma:generate": "npm run prisma:generate --workspace=@parikshahub/application-service --workspace=@parikshahub/examination-service --workspace=@parikshahub/evaluation-service",
+    "prisma:push": "npm run prisma:push --workspace=@parikshahub/application-service --workspace=@parikshahub/examination-service --workspace=@parikshahub/evaluation-service",
+    "dev:frontend": "npm run dev --workspace=@parikshahub/frontend",
+    "test": "vitest run tests/unit",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "test:all": "vitest run",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f"
+  },
+  "devDependencies": {
+    "supertest": "^7.0.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "@types/node": "^22.13.10",
+    "@types/supertest": "^6.0.2",
+    "vitest": "^3.0.9"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  }
+}

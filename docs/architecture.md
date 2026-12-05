@@ -1,0 +1,99 @@
+# ParikshaHub Architecture (Phase 1)
+
+## 1. Architecture Overview
+
+ParikshaHub is structured as a modular monorepo implementing an event-driven microservices architecture. Each domain service owns its codebase, TypeScript configuration, Prisma schema, and PostgreSQL database, communicating asynchronously over RabbitMQ and offloading heavy asynchronous jobs to standalone Node.js workers.
+
+```text
++-------------------+        HTTP /health         +-------------------------+
+|  React Frontend   | --------------------------> |   Application Service   | (3001) -> application_db
+|  (Vite + TS)      |                             +-------------------------+
++-------------------+                                          |
+        |                                                      | Publish: ApplicationSubmitted.v1
+        | HTTP /health                                         v
+        |                                         +-------------------------+
+        +---------------------------------------> |        RabbitMQ         | (5672 / 15672)
+        |                                         |  parikshahub.events     |
+        |                                         +-------------------------+
+        |                                                      |
+        |                                                      | Consume (Manual Ack + DLQ)
+        |                                                      v
+        |            HTTP /health                 +-------------------------+
+        +---------------------------------------> |   Examination Service   | (3002) -> examination_db
+        |                                         +-------------------------+
+        |
+        |            HTTP /health                 +-------------------------+
+        +---------------------------------------> |   Evaluation Service    | (3003) -> evaluation_db
+                                                  +-------------------------+
+
+Background Workers:
+  - admit-card-worker (3011) <---> RabbitMQ / Redis / MinIO
+  - scoring-worker    (3012) <---> RabbitMQ / Redis / MinIO
+```
+
+## 2. Service & Worker Responsibilities
+
+### Backend Services
+
+1. **Application Service (`services/application-service`)**
+   - Owns candidate registration, application submissions, and payment workflows (future phases).
+   - Phase 1: Exposes `GET /health` and a Phase 1 verification endpoint `POST /events/application-submitted` to publish `ApplicationSubmitted.v1` events.
+   - Database: `application_db`.
+
+2. **Examination Service (`services/examination-service`)**
+   - Owns examination schedules, test centers, seating allocation, and admit card orchestration (future phases).
+   - Phase 1: Exposes `GET /health` and subscribes to `ApplicationSubmitted.v1` events from RabbitMQ, logging the received `eventId` and `correlationId`.
+   - Database: `examination_db`.
+
+3. **Evaluation Service (`services/evaluation-service`)**
+   - Owns answer keys, OMR/answer sheet ingestion, scoring coordination, and published results (future phases).
+   - Phase 1: Exposes `GET /health` and verifies connectivity to PostgreSQL, Redis, and RabbitMQ.
+   - Database: `evaluation_db`.
+
+### Background Workers
+
+1. **Admit Card Worker (`workers/admit-card-worker`)**
+   - Independent Node.js process responsible for generating admit card PDFs and storing them in MinIO (future phases).
+   - Phase 1: Connects to RabbitMQ, verifies Redis and MinIO connectivity, exposes `/health` and `/ready` on port `3011`, logs lifecycle events, and handles `SIGINT`/`SIGTERM` gracefully.
+
+2. **Scoring Worker (`workers/scoring-worker`)**
+   - Independent Node.js process responsible for asynchronous answer sheet scoring using MinIO-stored assets (future phases).
+   - Phase 1: Connects to RabbitMQ, verifies Redis and MinIO connectivity, exposes `/health` and `/ready` on port `3012`, logs lifecycle events, and handles `SIGINT`/`SIGTERM` gracefully.
+
+## 3. Event Communication Flow
+
+All asynchronous domain events use the shared `@parikshahub/contracts` envelope and `@parikshahub/messaging` `RabbitMQClient`:
+
+- **Standard Event Envelope:**
+  - `eventId`: UUID v4 identifier for idempotency and tracing
+  - `eventType`: Domain event name (e.g., `ApplicationSubmitted`)
+  - `eventVersion`: Schema version (e.g., `v1`)
+  - `timestamp`: ISO-8601 UTC timestamp
+  - `correlationId`: Distributed trace ID propagated across services
+  - `payload`: Typed event payload
+
+- **Reliability & Error Handling:**
+  - Durable topic exchange: `parikshahub.events`
+  - Persistent messages (`persistent: true`) published over a RabbitMQ confirm channel
+  - Durable consumer queues bound with `x-dead-letter-exchange` (`parikshahub.events.dlx`) and dedicated `.dlq` queues
+  - Manual acknowledgements (`noAck: false`)
+  - Invalid/malformed messages are immediately rejected (`nack(..., false, false)`) to the DLQ
+  - Transient handler failures are retried up to `maxRetries` (default `3`) with `x-retry-count` header tracking before dead-lettering—failed messages are never silently discarded.
+
+- **Phase 1 Demonstration:**
+  1. Application Service publishes `ApplicationSubmitted.v1` to `parikshahub.events` with routing key `ApplicationSubmitted.v1`.
+  2. RabbitMQ routes the persistent message to the durable queue `examination-service.application-submitted`.
+  3. Examination Service consumes and validates the envelope, logs `eventId` and `correlationId`, and sends a manual `ack`.
+
+## 4. Infrastructure Explanation
+
+- **PostgreSQL 16:** Runs as a containerized database server initialized with three separate databases via `infrastructure/postgres/init-databases.sql`, backed by the `postgres_data` volume.
+- **Redis 7:** Provides fast in-memory caching, rate-limiting, and coordination support with AOF persistence (`redis_data`).
+- **RabbitMQ 3.13 (Management):** Handles asynchronous inter-service events and worker queues with the management dashboard exposed on port `15672` (`rabbitmq_data`).
+- **MinIO:** S3-compatible object storage for binary files such as admit card PDFs and answer sheets, backed by `minio_data`.
+
+## 5. Database Ownership Decisions
+
+- **Database-per-Service Isolation:** Even though all three services share a single PostgreSQL container in local development for simplicity, each service connects exclusively to its own logical database (`application_db`, `examination_db`, `evaluation_db`) using its own Prisma schema and generated client (`services/<service>/generated/prisma`).
+- **No Cross-Service Queries:** Services never query another service's database directly; cross-domain state synchronization occurs exclusively via versioned RabbitMQ domain events (and eventually the transactional outbox in later phases).
+- **Binary Storage Separation:** Uploaded documents and generated PDFs are stored in MinIO rather than PostgreSQL.
