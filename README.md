@@ -170,10 +170,18 @@ npm run typecheck
 | RabbitMQ AMQP / Management | `amqp://localhost:5672` / `http://localhost:15672` | `5672` / `15672` |
 | MinIO S3 API / Console | `http://localhost:9000` / `http://localhost:9001` | `9000` / `9001` |
 
-See [docs/architecture.md](docs/architecture.md), [docs/api-phase2.md](docs/api-phase2.md), and [docs/payments.md](docs/payments.md) for detailed architecture, database models, outbox design, payment state machine, and API documentation.
+See [docs/architecture.md](docs/architecture.md), [docs/api-phase2.md](docs/api-phase2.md), [docs/payments.md](docs/payments.md), and [docs/examination-allocation.md](docs/examination-allocation.md) for detailed architecture, database models, outbox design, payment state machine, examination centre allocation, and API documentation.
 
 ### Run Mandatory Payment Scenario 1
 
 ```powershell
 npm run scenario:1
+```
+
+### Run Mandatory Examination Allocation Scenario 2
+
+Demonstrates the full admin-controlled allocation lifecycle (`NOT_STARTED` -> candidate submission stays `PENDING` -> initial admin batch -> post-completion pending isolation -> centre cancellation `REALLOCATION_REQUIRED` -> targeted reallocation preserving unaffected centres & history -> candidate JWT privacy):
+
+```powershell
+npm run scenario:2
 ```

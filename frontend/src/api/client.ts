@@ -8,6 +8,12 @@ export const EVALUATION_API_URL =
 export type Role = 'CANDIDATE';
 export type RecruitmentStatus = 'DRAFT' | 'OPEN' | 'CLOSED';
 export type ApplicationStatus = 'DRAFT' | 'SUBMITTED';
+export type AllocationStatus = 'PENDING' | 'ALLOCATED' | 'UNALLOCATED';
+export type ExaminationLifecycleStatus =
+  | 'NOT_STARTED'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'REALLOCATION_REQUIRED';
 export type PaymentStatus =
   | 'CREATED'
   | 'PENDING'
@@ -168,6 +174,51 @@ export interface ApplicationPaymentSummary {
   checkout: RazorpayCheckoutConfig | null;
 }
 
+export interface AccessibilityFacilities {
+  wheelchairAccess: boolean;
+  groundFloorAvailable: boolean;
+  scribeRoomSupport: boolean;
+  accessibleWashroom: boolean;
+  notes?: string;
+}
+
+export interface AllocationCentreView {
+  id: string;
+  centreName: string;
+  centreCode: string;
+  districtId: string;
+  districtName: string | null;
+  fullAddress: string;
+  accessibilityFacilities: AccessibilityFacilities;
+}
+
+export interface CandidateAllocationRecord {
+  applicationId: string;
+  candidateId: string;
+  examId: string;
+  referenceNumber: string | null;
+  submittedAt: string;
+  status: AllocationStatus;
+  lifecycleStatus?: ExaminationLifecycleStatus;
+  reallocationRequired?: boolean;
+  paymentStatus?: string;
+  paymentSettled?: boolean;
+  centre: AllocationCentreView | null;
+  previousCentre?: AllocationCentreView | null;
+  preferredDistrictId: string | null;
+  preferenceRankUsed: number | null;
+  examDate: string | null;
+  shift: string | null;
+  sessionKey: string;
+  accessibilityRequired: boolean;
+  disabilityStatus: boolean;
+  requiresScribe: boolean;
+  accessibilitySatisfied: boolean;
+  reason: string | null;
+  allocatedAt: string | null;
+  reallocatedAt?: string | null;
+}
+
 export interface ApiValidationIssue {
   path: string;
   message: string;
@@ -206,7 +257,8 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
-async function requestJson<T>(
+async function requestServiceJson<T>(
+  baseUrl: string,
   path: string,
   options: RequestInit = {},
   token?: string | null,
@@ -220,7 +272,7 @@ async function requestJson<T>(
     headers.set('Authorization', `Bearer ${effectiveToken}`);
   }
 
-  const response = await fetch(`${APPLICATION_API_URL}${path}`, {
+  const response = await fetch(`${baseUrl}${path}`, {
     ...options,
     headers,
   });
@@ -238,6 +290,22 @@ async function requestJson<T>(
   }
 
   return data as T;
+}
+
+function requestJson<T>(
+  path: string,
+  options: RequestInit = {},
+  token?: string | null,
+): Promise<T> {
+  return requestServiceJson<T>(APPLICATION_API_URL, path, options, token);
+}
+
+function requestExamJson<T>(
+  path: string,
+  options: RequestInit = {},
+  token?: string | null,
+): Promise<T> {
+  return requestServiceJson<T>(EXAMINATION_API_URL, path, options, token);
 }
 
 export const api = {
@@ -456,6 +524,18 @@ export const api = {
         body: JSON.stringify({}),
       },
       null,
+    );
+  },
+};
+
+export const examApi = {
+  listMyAllocations() {
+    return requestExamJson<{ allocations: CandidateAllocationRecord[] }>('/allocations/me');
+  },
+
+  getApplicationAllocation(applicationId: string) {
+    return requestExamJson<{ allocation: CandidateAllocationRecord }>(
+      `/allocations/application/${applicationId}`,
     );
   },
 };

@@ -156,6 +156,11 @@ services:
       REDIS_URL: redis://redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-pariksha_mq}:${RABBITMQ_PASSWORD:-change_me_rabbitmq_password}@rabbitmq:5672/
       RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-parikshahub.events}
+      APPLICATION_SERVICE_URL: http://application-service:3001
+      JWT_SECRET: ${JWT_SECRET:-change_me_jwt_signing_secret_at_least_32_chars}
+      PAYMENT_ADMIN_SECRET: ${PAYMENT_ADMIN_SECRET:-change_me_payment_admin_secret}
+      EXAMINATION_ADMIN_SECRET: ${EXAMINATION_ADMIN_SECRET:-${PAYMENT_ADMIN_SECRET:-change_me_payment_admin_secret}}
+      ALLOCATION_REQUIRE_PAYMENT: ${ALLOCATION_REQUIRE_PAYMENT:-false}
     ports:
       - "${EXAMINATION_SERVICE_PORT:-3002}:3002"
     healthcheck:
@@ -189,6 +194,11 @@ services:
       REDIS_URL: redis://redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-pariksha_mq}:${RABBITMQ_PASSWORD:-change_me_rabbitmq_password}@rabbitmq:5672/
       RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-parikshahub.events}
+      APPLICATION_SERVICE_URL: http://application-service:3001
+      JWT_SECRET: ${JWT_SECRET:-change_me_jwt_signing_secret_at_least_32_chars}
+      PAYMENT_ADMIN_SECRET: ${PAYMENT_ADMIN_SECRET:-change_me_payment_admin_secret}
+      EXAMINATION_ADMIN_SECRET: ${EXAMINATION_ADMIN_SECRET:-${PAYMENT_ADMIN_SECRET:-change_me_payment_admin_secret}}
+      ALLOCATION_REQUIRE_PAYMENT: ${ALLOCATION_REQUIRE_PAYMENT:-false}
     ports:
       - "${EVALUATION_SERVICE_PORT:-3003}:3003"
     healthcheck:

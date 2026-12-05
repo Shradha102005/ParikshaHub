@@ -8,6 +8,38 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum AllocationStatus {
+  ALLOCATED
+  UNALLOCATED
+  REALLOCATION_REQUIRED
+}
+
+enum ExaminationLifecycleStatus {
+  NOT_STARTED
+  RUNNING
+  COMPLETED
+  REALLOCATION_REQUIRED
+}
+
+enum AllocationBatchType {
+  INITIAL
+  SUPPLEMENTAL
+  REALLOCATION
+}
+
+enum AllocationBatchStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum AllocationHistoryAction {
+  ALLOCATED
+  CANCELLED_FOR_REALLOCATION
+  REALLOCATED
+  UNALLOCATED
+}
+
 model ServiceMetadata {
   id          String   @id @default(cuid())
   serviceName String   @unique
@@ -23,18 +55,158 @@ model ProcessedEvent {
 }
 
 model ExaminationCentre {
-  id                      String   @id @default(uuid()) @db.Uuid
-  stateId                 String   @db.Uuid
-  districtId              String   @db.Uuid
+  id                      String                @id @default(uuid()) @db.Uuid
+  stateId                 String                @db.Uuid
+  districtId              String                @db.Uuid
+  districtName            String?
   centreName              String
-  centreCode              String   @unique
+  centreCode              String                @unique
   fullAddress             String
   totalSeatCapacity       Int
   accessibilityFacilities Json?
-  isActive                Boolean  @default(true)
-  createdAt               DateTime @default(now())
-  updatedAt               DateTime @updatedAt
+  isActive                Boolean               @default(true)
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
+  allocations             CandidateAllocation[]
+  previousAllocations     CandidateAllocation[] @relation("PreviousCentreAllocations")
+  cancellations           CancelledExamCentre[]
 
   @@index([stateId])
   @@index([districtId])
+  @@index([isActive, districtId])
+}
+
+model SubmittedApplication {
+  id                  String               @id @default(uuid()) @db.Uuid
+  applicationId       String               @unique
+  candidateId         String
+  userId              String?
+  examId              String
+  referenceNumber     String?
+  submittedAt         DateTime
+  disabilityStatus    Boolean              @default(false)
+  requiresScribe      Boolean              @default(false)
+  paymentStatus       String               @default("UNPAID")
+  paymentSettled      Boolean              @default(false)
+  districtPreferences Json
+  sourceEventId       String?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  allocation          CandidateAllocation?
+
+  @@index([examId, submittedAt, applicationId])
+  @@index([userId])
+  @@index([candidateId, examId])
+}
+
+model ExaminationSchedule {
+  id         String   @id @default(uuid()) @db.Uuid
+  examId     String   @unique
+  examDate   String?
+  shift      String?
+  sessionKey String   @default("DEFAULT")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model ExaminationAllocationState {
+  id                       String                     @id @default(uuid()) @db.Uuid
+  examId                   String                     @unique
+  lifecycleStatus          ExaminationLifecycleStatus @default(NOT_STARTED)
+  requirePaymentSettlement Boolean                    @default(false)
+  activeBatchId            String?                    @db.Uuid
+  lastCompletedBatchId     String?                    @db.Uuid
+  lastStartedAt            DateTime?
+  lastCompletedAt          DateTime?
+  lastError                String?
+  createdAt                DateTime                   @default(now())
+  updatedAt                DateTime                   @updatedAt
+}
+
+model AllocationBatch {
+  id                    String                @id @default(uuid()) @db.Uuid
+  examId                String
+  batchType             AllocationBatchType
+  status                AllocationBatchStatus
+  sessionKey            String                @default("DEFAULT")
+  cancelledCentreId     String?               @db.Uuid
+  totalEligible         Int                   @default(0)
+  allocatedCount        Int                   @default(0)
+  newlyAllocatedCount   Int                   @default(0)
+  alreadyAllocatedCount Int                   @default(0)
+  unallocatedCount      Int                   @default(0)
+  reallocatedCount      Int                   @default(0)
+  pendingCountAtStart   Int                   @default(0)
+  errorMessage          String?
+  startedAt             DateTime              @default(now())
+  completedAt           DateTime?
+  historyEntries        AllocationHistory[]
+
+  @@index([examId, startedAt])
+  @@index([examId, status])
+}
+
+model CancelledExamCentre {
+  id            String            @id @default(uuid()) @db.Uuid
+  examId        String
+  centreId      String            @db.Uuid
+  centre        ExaminationCentre @relation(fields: [centreId], references: [id], onDelete: Restrict)
+  reason        String?
+  affectedCount Int               @default(0)
+  cancelledAt   DateTime          @default(now())
+
+  @@unique([examId, centreId])
+  @@index([examId])
+}
+
+model CandidateAllocation {
+  id                     String               @id @default(uuid()) @db.Uuid
+  applicationId          String               @unique
+  submittedApplication   SubmittedApplication @relation(fields: [applicationId], references: [applicationId], onDelete: Cascade)
+  candidateId            String
+  userId                 String?
+  examId                 String
+  sessionKey             String               @default("DEFAULT")
+  examDate               String?
+  shift                  String?
+  centreId               String?              @db.Uuid
+  centre                 ExaminationCentre?   @relation(fields: [centreId], references: [id], onDelete: Restrict)
+  previousCentreId       String?              @db.Uuid
+  previousCentre         ExaminationCentre?   @relation("PreviousCentreAllocations", fields: [previousCentreId], references: [id], onDelete: Restrict)
+  lastBatchId            String?              @db.Uuid
+  preferredDistrictId    String?              @db.Uuid
+  preferenceRankUsed     Int?
+  status                 AllocationStatus
+  reallocationRequired   Boolean              @default(false)
+  reason                 String?
+  accessibilityRequired  Boolean              @default(false)
+  accessibilitySatisfied Boolean              @default(true)
+  allocatedAt            DateTime?
+  reallocatedAt          DateTime?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+
+  @@unique([candidateId, examId])
+  @@index([examId, status])
+  @@index([centreId, examId, sessionKey, status])
+  @@index([userId])
+}
+
+model AllocationHistory {
+  id                  String                  @id @default(uuid()) @db.Uuid
+  batchId             String?                 @db.Uuid
+  batch               AllocationBatch?        @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  examId              String
+  applicationId       String
+  candidateId         String
+  action              AllocationHistoryAction
+  previousCentreId    String?                 @db.Uuid
+  newCentreId         String?                 @db.Uuid
+  preferredDistrictId String?                 @db.Uuid
+  preferenceRankUsed  Int?
+  reason              String?
+  occurredAt          DateTime                @default(now())
+
+  @@index([examId, occurredAt])
+  @@index([applicationId, occurredAt])
 }

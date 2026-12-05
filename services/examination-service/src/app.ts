@@ -2,6 +2,17 @@ import cors from 'cors';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { DependencyCheck, ServiceHealthResponse } from '@parikshahub/contracts';
 import type { StructuredLogger } from '@parikshahub/config';
+import type { PrismaClient } from '../generated/prisma/index.js';
+import {
+  HttpApplicationServiceClient,
+  type ApplicationServiceClient,
+} from './application-client.js';
+import { AppError } from './errors.js';
+import { createAllocationsRouter } from './routes/allocations.routes.js';
+import { createCentresRouter } from './routes/centres.routes.js';
+import { createExaminationsRouter } from './routes/examinations.routes.js';
+import { AllocationService } from './services/allocation.service.js';
+import { CentreService } from './services/centre.service.js';
 
 export interface ExaminationAppDependencies {
   serviceName: string;
@@ -10,6 +21,12 @@ export interface ExaminationAppDependencies {
   checkDatabase: () => Promise<DependencyCheck>;
   checkRabbitMQ: () => Promise<DependencyCheck>;
   checkRedis: () => Promise<DependencyCheck>;
+  prisma?: PrismaClient;
+  jwtSecret?: string;
+  adminSecret?: string;
+  applicationServiceUrl?: string;
+  applicationClient?: ApplicationServiceClient;
+  defaultRequirePaymentSettlement?: boolean;
 }
 
 export function createExaminationApp(deps: ExaminationAppDependencies): Express {
@@ -57,22 +74,77 @@ export function createExaminationApp(deps: ExaminationAppDependencies): Express 
     }
   });
 
+  if (deps.prisma) {
+    const adminSecret = deps.adminSecret ?? 'change_me_payment_admin_secret';
+    const jwtSecret = deps.jwtSecret ?? 'change_me_jwt_signing_secret_at_least_32_chars';
+    const applicationClient =
+      deps.applicationClient ??
+      new HttpApplicationServiceClient({
+        baseUrl: deps.applicationServiceUrl ?? 'http://localhost:3001',
+        adminSecret,
+        logger: deps.logger,
+      });
+
+    const centreService = new CentreService({
+      prisma: deps.prisma,
+      applicationClient,
+    });
+    const allocationService = new AllocationService({
+      prisma: deps.prisma,
+      logger: deps.logger,
+      applicationClient,
+      defaultRequirePaymentSettlement: deps.defaultRequirePaymentSettlement,
+    });
+
+    app.use(
+      '/centres',
+      createCentresRouter({ centreService, allocationService, adminSecret }),
+    );
+    app.use('/examinations', createExaminationsRouter({ allocationService, adminSecret }));
+    app.use(
+      '/allocations',
+      createAllocationsRouter({
+        allocationService,
+        jwtSecret,
+        adminSecret,
+      }),
+    );
+  }
+
   app.use((req: Request, res: Response) => {
     res.status(404).json({
-      error: 'Not Found',
-      path: req.path,
+      error: 'NOT_FOUND',
+      message: `Route ${req.method} ${req.path} not found`,
       service: deps.serviceName,
     });
   });
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof AppError) {
+      if (err.statusCode >= 500) {
+        deps.logger.error('Request failed with server error', {
+          method: req.method,
+          path: req.path,
+          statusCode: err.statusCode,
+          error: err,
+        });
+      }
+      res.status(err.statusCode).json({
+        error: err.code,
+        message: err.message,
+        ...(err.details !== undefined ? { details: err.details } : {}),
+        service: deps.serviceName,
+      });
+      return;
+    }
+
     deps.logger.error('Unhandled request error', {
       method: req.method,
       path: req.path,
       error: err,
     });
     res.status(500).json({
-      error: 'Internal Server Error',
+      error: 'INTERNAL_SERVER_ERROR',
       message: err instanceof Error ? err.message : 'Unexpected error',
       service: deps.serviceName,
     });

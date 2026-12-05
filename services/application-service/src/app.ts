@@ -17,6 +17,7 @@ import { createApplicationRouter } from './routes/application.routes.js';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { createCandidateRouter } from './routes/candidate.routes.js';
 import { createDocumentRouter } from './routes/document.routes.js';
+import { createInternalApplicationsRouter } from './routes/internal-applications.routes.js';
 import { createLocationsRouter } from './routes/locations.routes.js';
 import { createPaymentRouter } from './routes/payment.routes.js';
 import { createRecruitmentRouter } from './routes/recruitment.routes.js';
@@ -238,6 +239,14 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
       if (deps.enablePaymentSimulator) {
         app.use('/simulator', createSimulatorRouter({ simulator }));
       }
+
+      app.use(
+        '/internal',
+        createInternalApplicationsRouter({
+          prisma: deps.prisma,
+          adminSecret,
+        }),
+      );
     }
   }
 

@@ -1,15 +1,51 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  ApiError,
   api,
+  examApi,
+  type AccessibilityFacilities,
+  type AllocationStatus,
   type ApplicationPaymentSummary,
   type ApplicationRecord,
+  type CandidateAllocationRecord,
   type PaymentStatus,
   type RazorpayCheckoutConfig,
 } from '../api/client.ts';
 import { loadRazorpayCheckoutScript } from '../api/razorpay.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+
+function allocationBadgeClass(status: AllocationStatus): string {
+  switch (status) {
+    case 'ALLOCATED':
+      return 'badge-paid';
+    case 'UNALLOCATED':
+      return 'badge-failed';
+    default:
+      return 'badge-pending';
+  }
+}
+
+function allocationStatusLabel(status: AllocationStatus): string {
+  switch (status) {
+    case 'ALLOCATED':
+      return 'Allocated';
+    case 'UNALLOCATED':
+      return 'Unallocated';
+    default:
+      return 'Pending';
+  }
+}
+
+function formatFacilitiesSummary(facilities: AccessibilityFacilities): string {
+  const tags: string[] = [];
+  if (facilities.wheelchairAccess) tags.push('Wheelchair Access');
+  if (facilities.groundFloorAvailable) tags.push('Ground Floor Available');
+  if (facilities.scribeRoomSupport) tags.push('Scribe Room Support');
+  if (facilities.accessibleWashroom) tags.push('Accessible Washroom');
+  return tags.length > 0 ? tags.join(', ') : 'Standard facilities (no specialized PwBD/scribe aids listed)';
+}
 
 function paymentBadgeClass(status: PaymentStatus): string {
   switch (status) {
@@ -41,6 +77,8 @@ export function ApplicationDetailPage() {
   const { user, profile } = useAuth();
   const [application, setApplication] = useState<ApplicationRecord | null>(null);
   const [paymentSummary, setPaymentSummary] = useState<ApplicationPaymentSummary | null>(null);
+  const [allocation, setAllocation] = useState<CandidateAllocationRecord | null>(null);
+  const [refreshingAllocation, setRefreshingAllocation] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createIdempotencyKey());
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
@@ -48,6 +86,40 @@ export function ApplicationDetailPage() {
   const [simulating, setSimulating] = useState(false);
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
+
+  const loadAllocation = useCallback(async (app: ApplicationRecord) => {
+    if (app.status !== 'SUBMITTED') {
+      setAllocation(null);
+      return;
+    }
+    try {
+      const allocRes = await examApi.getApplicationAllocation(app.id);
+      setAllocation(allocRes.allocation);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setAllocation({
+          applicationId: app.id,
+          candidateId: app.candidateId,
+          examId: app.recruitmentId,
+          referenceNumber: app.referenceNumber,
+          submittedAt: app.submittedAt ?? app.updatedAt,
+          status: 'PENDING',
+          centre: null,
+          preferredDistrictId: null,
+          preferenceRankUsed: null,
+          examDate: null,
+          shift: null,
+          sessionKey: 'DEFAULT',
+          accessibilityRequired: app.disabilityStatus || app.requiresScribe,
+          disabilityStatus: app.disabilityStatus,
+          requiresScribe: app.requiresScribe,
+          accessibilitySatisfied: true,
+          reason: 'Allocation has not been executed yet',
+          allocatedAt: null,
+        });
+      }
+    }
+  }, []);
 
   const loadData = useCallback(async () => {
     if (!id) return;
@@ -58,12 +130,26 @@ export function ApplicationDetailPage() {
       ]);
       setApplication(appRes.application);
       setPaymentSummary(payRes);
+      await loadAllocation(appRes.application);
     } catch (err) {
       setError(err);
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, loadAllocation]);
+
+  const handleRefreshAllocation = async () => {
+    if (!application) return;
+    setError(null);
+    setRefreshingAllocation(true);
+    try {
+      await loadAllocation(application);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setRefreshingAllocation(false);
+    }
+  };
 
   useEffect(() => {
     void loadData();
@@ -358,6 +444,146 @@ export function ApplicationDetailPage() {
           </>
         )}
       </div>
+
+      {application?.status === 'SUBMITTED' && allocation && (
+        <div className="card">
+          <h2>Examination Centre Allocation</h2>
+
+          <table className="kv-table" style={{ marginBottom: '1rem' }}>
+            <tbody>
+              <tr>
+                <th>Allocation Status</th>
+                <td>
+                  <span className={`badge ${allocationBadgeClass(allocation.status)}`}>
+                    {allocationStatusLabel(allocation.status)}
+                  </span>
+                </td>
+              </tr>
+
+              {(allocation.examDate || allocation.shift) && (
+                <tr>
+                  <th>Examination Day & Shift</th>
+                  <td>
+                    {[allocation.examDate, allocation.shift].filter(Boolean).join(' — ')}
+                  </td>
+                </tr>
+              )}
+
+              {allocation.status === 'ALLOCATED' && allocation.centre && (
+                <>
+                  <tr>
+                    <th>Assigned Centre</th>
+                    <td>
+                      <strong>{allocation.centre.centreName}</strong> (
+                      <code>{allocation.centre.centreCode}</code>)
+                    </td>
+                  </tr>
+                  <tr>
+                    <th>District</th>
+                    <td>
+                      {allocation.centre.districtName ?? allocation.centre.districtId}
+                      {allocation.preferenceRankUsed
+                        ? ` (Preference Rank #${allocation.preferenceRankUsed})`
+                        : ''}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th>Complete Address</th>
+                    <td>{allocation.centre.fullAddress}</td>
+                  </tr>
+                  <tr>
+                    <th>Allocated At</th>
+                    <td>
+                      {allocation.allocatedAt
+                        ? new Date(allocation.allocatedAt).toLocaleString()
+                        : 'Confirmed'}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th>Accessibility Provision</th>
+                    <td>
+                      {allocation.accessibilityRequired ? (
+                        <>
+                          <strong>Required & Verified</strong> —{' '}
+                          {formatFacilitiesSummary(allocation.centre.accessibilityFacilities)}
+                          {allocation.centre.accessibilityFacilities.notes
+                            ? ` (${allocation.centre.accessibilityFacilities.notes})`
+                            : ''}
+                        </>
+                      ) : (
+                        <>
+                          Standard seating (Centre facilities:{' '}
+                          {formatFacilitiesSummary(allocation.centre.accessibilityFacilities)})
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                </>
+              )}
+
+              {allocation.status !== 'ALLOCATED' && (
+                <>
+                  <tr>
+                    <th>Accessibility Requirement</th>
+                    <td>
+                      {allocation.accessibilityRequired
+                        ? `Requested (PwBD: ${allocation.disabilityStatus ? 'Yes' : 'No'}, Scribe: ${
+                            allocation.requiresScribe ? 'Yes' : 'No'
+                          })`
+                        : 'None requested'}
+                    </td>
+                  </tr>
+                  {allocation.reason && (
+                    <tr>
+                      <th>Details</th>
+                      <td>{allocation.reason}</td>
+                    </tr>
+                  )}
+                </>
+              )}
+            </tbody>
+          </table>
+
+          {allocation.status === 'PENDING' && (
+            <div className="alert alert-info">
+              {allocation.reallocationRequired
+                ? 'Your previously assigned examination centre was cancelled. Your allocation is Pending while an admin-controlled reallocation batch assigns a replacement centre.'
+                : allocation.lifecycleStatus === 'NOT_STARTED'
+                  ? 'Examination centre allocation has not started yet. Your submitted application is queued for an admin-controlled batch.'
+                  : allocation.reason ??
+                    'Your submitted application is awaiting an admin-controlled examination centre allocation batch.'}
+            </div>
+          )}
+
+          {allocation.status === 'ALLOCATED' && allocation.reallocatedAt && (
+            <div className="alert alert-info">
+              Your centre assignment was updated by an admin reallocation batch
+              {allocation.previousCentre
+                ? ` (replaced cancelled centre ${allocation.previousCentre.centreCode})`
+                : ''}
+              .
+            </div>
+          )}
+
+          {allocation.status === 'UNALLOCATED' && (
+            <div className="alert alert-error">
+              Allocation was attempted, but no suitable seat was available:{' '}
+              {allocation.reason ?? 'No suitable centre available.'}
+            </div>
+          )}
+
+          <div className="btn-row">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={refreshingAllocation}
+              onClick={() => void handleRefreshAllocation()}
+            >
+              {refreshingAllocation ? 'Refreshing...' : 'Refresh Allocation Status'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {paymentSummary && (
         <div className="card">

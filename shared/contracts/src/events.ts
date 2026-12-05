@@ -29,11 +29,22 @@ export interface EventEnvelope<TPayload = unknown> {
   payload: TPayload;
 }
 
+export interface ApplicationDistrictPreferencePayload {
+  districtId: string;
+  districtName?: string;
+  preferenceRank: number;
+}
+
 export interface ApplicationSubmittedV1Payload {
   applicationId: string;
   candidateId: string;
+  userId?: string;
   examId: string;
+  referenceNumber?: string;
   submittedAt: string;
+  disabilityStatus?: boolean;
+  requiresScribe?: boolean;
+  districtPreferences?: ApplicationDistrictPreferencePayload[];
 }
 
 export interface PaymentEventV1Payload {
@@ -145,6 +156,39 @@ export function validateApplicationSubmittedV1Payload(
     errors.push('payload.submittedAt must be a valid ISO-8601 string');
   }
 
+  if (input.userId !== undefined && !isNonEmptyString(input.userId)) {
+    errors.push('payload.userId must be a non-empty string when provided');
+  }
+  if (input.referenceNumber !== undefined && !isNonEmptyString(input.referenceNumber)) {
+    errors.push('payload.referenceNumber must be a non-empty string when provided');
+  }
+  if (input.disabilityStatus !== undefined && typeof input.disabilityStatus !== 'boolean') {
+    errors.push('payload.disabilityStatus must be a boolean when provided');
+  }
+  if (input.requiresScribe !== undefined && typeof input.requiresScribe !== 'boolean') {
+    errors.push('payload.requiresScribe must be a boolean when provided');
+  }
+
+  let parsedPreferences: ApplicationDistrictPreferencePayload[] | undefined;
+  if (input.districtPreferences !== undefined) {
+    if (!Array.isArray(input.districtPreferences)) {
+      errors.push('payload.districtPreferences must be an array when provided');
+    } else {
+      parsedPreferences = [];
+      for (const item of input.districtPreferences) {
+        if (!isPlainObject(item) || !isNonEmptyString(item.districtId) || typeof item.preferenceRank !== 'number') {
+          errors.push('each districtPreference must have districtId and numeric preferenceRank');
+          break;
+        }
+        parsedPreferences.push({
+          districtId: item.districtId,
+          ...(isNonEmptyString(item.districtName) ? { districtName: item.districtName } : {}),
+          preferenceRank: item.preferenceRank,
+        });
+      }
+    }
+  }
+
   if (errors.length > 0) {
     throw new EventValidationError(
       `Invalid ApplicationSubmitted.v1 payload: ${errors.join('; ')}`,
@@ -155,8 +199,71 @@ export function validateApplicationSubmittedV1Payload(
   return {
     applicationId: input.applicationId as string,
     candidateId: input.candidateId as string,
+    ...(isNonEmptyString(input.userId) ? { userId: input.userId } : {}),
     examId: input.examId as string,
+    ...(isNonEmptyString(input.referenceNumber)
+      ? { referenceNumber: input.referenceNumber }
+      : {}),
     submittedAt: input.submittedAt as string,
+    ...(typeof input.disabilityStatus === 'boolean'
+      ? { disabilityStatus: input.disabilityStatus }
+      : {}),
+    ...(typeof input.requiresScribe === 'boolean' ? { requiresScribe: input.requiresScribe } : {}),
+    ...(parsedPreferences ? { districtPreferences: parsedPreferences } : {}),
+  };
+}
+
+export function validatePaymentEventV1Payload(input: unknown): PaymentEventV1Payload {
+  if (!isPlainObject(input)) {
+    throw new EventValidationError('PaymentEvent.v1 payload must be an object');
+  }
+
+  const errors: string[] = [];
+  if (!isNonEmptyString(input.paymentId)) {
+    errors.push('payload.paymentId must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.applicationId)) {
+    errors.push('payload.applicationId must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.candidateId)) {
+    errors.push('payload.candidateId must be a non-empty string');
+  }
+  if (typeof input.amount !== 'number' || !Number.isFinite(input.amount) || input.amount < 0) {
+    errors.push('payload.amount must be a non-negative number');
+  }
+  if (!isNonEmptyString(input.currency)) {
+    errors.push('payload.currency must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.status)) {
+    errors.push('payload.status must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.gatewayOrderId)) {
+    errors.push('payload.gatewayOrderId must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.occurredAt) || !isValidIsoTimestamp(input.occurredAt)) {
+    errors.push('payload.occurredAt must be a valid ISO-8601 string');
+  }
+
+  if (errors.length > 0) {
+    throw new EventValidationError(
+      `Invalid PaymentEvent.v1 payload: ${errors.join('; ')}`,
+      errors,
+    );
+  }
+
+  return {
+    paymentId: input.paymentId as string,
+    applicationId: input.applicationId as string,
+    candidateId: input.candidateId as string,
+    amount: input.amount as number,
+    currency: input.currency as string,
+    status: input.status as string,
+    gatewayOrderId: input.gatewayOrderId as string,
+    ...(input.gatewayPaymentId !== undefined
+      ? { gatewayPaymentId: input.gatewayPaymentId as string | null }
+      : {}),
+    ...(input.reason !== undefined ? { reason: input.reason as string | null } : {}),
+    occurredAt: input.occurredAt as string,
   };
 }
 

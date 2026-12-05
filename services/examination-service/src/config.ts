@@ -12,9 +12,19 @@ export interface ExaminationServiceConfig {
   rabbitmqUrl: string;
   rabbitmqExchange: string;
   rabbitmqQueue: string;
+  applicationServiceUrl: string;
+  jwtSecret: string;
+  adminSecret: string;
+  paymentEventsQueue: string;
+  requirePaymentForAllocation: boolean;
 }
 
 export function loadConfig(): ExaminationServiceConfig {
+  const adminSecret =
+    getEnv('EXAMINATION_ADMIN_SECRET') ??
+    getEnv('PAYMENT_ADMIN_SECRET') ??
+    'change_me_payment_admin_secret';
+
   return {
     serviceName: 'examination-service',
     nodeEnv: getEnv('NODE_ENV', 'development')!,
@@ -23,8 +33,23 @@ export function loadConfig(): ExaminationServiceConfig {
     corsOrigin: getCorsOrigins(getEnv('CORS_ORIGIN', '*')),
     databaseUrl: requireEnv('DATABASE_URL'),
     redisUrl: getEnv('REDIS_URL', 'redis://localhost:6379')!,
-    rabbitmqUrl: getEnv('RABBITMQ_URL', 'amqp://pariksha_mq:change_me_rabbitmq_password@localhost:5672/')!,
+    rabbitmqUrl: getEnv(
+      'RABBITMQ_URL',
+      'amqp://pariksha_mq:change_me_rabbitmq_password@localhost:5672/',
+    )!,
     rabbitmqExchange: getEnv('RABBITMQ_EXCHANGE', EVENT_EXCHANGE_DEFAULT)!,
-    rabbitmqQueue: getEnv('EXAMINATION_EVENTS_QUEUE', 'examination-service.application-submitted')!,
+    rabbitmqQueue: getEnv(
+      'EXAMINATION_EVENTS_QUEUE',
+      'examination-service.application-submitted',
+    )!,
+    applicationServiceUrl: getEnv('APPLICATION_SERVICE_URL', 'http://localhost:3001')!,
+    jwtSecret: getEnv('JWT_SECRET', 'change_me_jwt_signing_secret_at_least_32_chars')!,
+    adminSecret,
+    paymentEventsQueue: getEnv(
+      'EXAMINATION_PAYMENT_EVENTS_QUEUE',
+      'examination-service.payment-events',
+    )!,
+    requirePaymentForAllocation:
+      (getEnv('ALLOCATION_REQUIRE_PAYMENT', 'false') ?? 'false').toLowerCase() === 'true',
   };
 }

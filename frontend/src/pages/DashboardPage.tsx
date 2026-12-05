@@ -2,13 +2,27 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   api,
+  examApi,
+  type AllocationStatus,
   type ApplicationRecord,
+  type CandidateAllocationRecord,
   type PaymentRecord,
   type PaymentStatus,
   type Recruitment,
 } from '../api/client.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+
+function allocationBadgeClass(status: AllocationStatus): string {
+  switch (status) {
+    case 'ALLOCATED':
+      return 'badge-paid';
+    case 'UNALLOCATED':
+      return 'badge-failed';
+    default:
+      return 'badge-pending';
+  }
+}
 
 function paymentBadgeClass(status: PaymentStatus): string {
   switch (status) {
@@ -30,6 +44,7 @@ export function DashboardPage() {
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [recruitments, setRecruitments] = useState<Recruitment[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [allocations, setAllocations] = useState<CandidateAllocationRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -37,15 +52,17 @@ export function DashboardPage() {
     let active = true;
     const load = async () => {
       try {
-        const [appsRes, recRes, payRes] = await Promise.all([
+        const [appsRes, recRes, payRes, allocRes] = await Promise.all([
           api.listApplications(),
           api.listRecruitments(),
           api.listPayments(),
+          examApi.listMyAllocations().catch(() => ({ allocations: [] })),
         ]);
         if (!active) return;
         setApplications(appsRes.applications);
         setRecruitments(recRes.recruitments);
         setPayments(payRes.payments);
+        setAllocations(allocRes.allocations);
       } catch (err) {
         if (active) setError(err);
       } finally {
@@ -65,6 +82,11 @@ export function DashboardPage() {
     if (!latestPaymentByApp.has(p.applicationId)) {
       latestPaymentByApp.set(p.applicationId, p);
     }
+  }
+
+  const allocationByApp = new Map<string, CandidateAllocationRecord>();
+  for (const a of allocations) {
+    allocationByApp.set(a.applicationId, a);
   }
 
   return (
@@ -105,6 +127,9 @@ export function DashboardPage() {
           <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
             {applications.map((app) => {
               const payment = latestPaymentByApp.get(app.id);
+              const allocation = allocationByApp.get(app.id);
+              const effectiveAllocStatus: AllocationStatus | null =
+                app.status === 'SUBMITTED' ? (allocation?.status ?? 'PENDING') : null;
               return (
                 <li
                   key={app.id}
@@ -117,7 +142,7 @@ export function DashboardPage() {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
                     <strong>{app.recruitment.title}</strong>
-                    <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                       <span
                         className={`badge ${
                           app.status === 'SUBMITTED' ? 'badge-submitted' : 'badge-draft'
@@ -130,11 +155,23 @@ export function DashboardPage() {
                           FEE: {payment.status}
                         </span>
                       )}
+                      {effectiveAllocStatus && (
+                        <span className={`badge ${allocationBadgeClass(effectiveAllocStatus)}`}>
+                          CENTRE: {effectiveAllocStatus}
+                        </span>
+                      )}
                     </div>
                   </div>
                   {app.referenceNumber && (
                     <div>
                       Reference Number: <code>{app.referenceNumber}</code>
+                    </div>
+                  )}
+                  {allocation?.status === 'ALLOCATED' && allocation.centre && (
+                    <div className="muted" style={{ fontSize: '0.9rem', marginTop: '0.25rem' }}>
+                      Assigned Centre: <strong>{allocation.centre.centreName}</strong> (
+                      <code>{allocation.centre.centreCode}</code>) —{' '}
+                      {allocation.centre.districtName ?? allocation.centre.districtId}
                     </div>
                   )}
                   <div className="btn-row" style={{ marginTop: '0.6rem' }}>

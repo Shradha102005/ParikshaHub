@@ -391,8 +391,19 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
           payload: {
             applicationId: updatedApp.id,
             candidateId: updatedApp.candidateId,
+            userId: updatedApp.candidate.userId,
             examId: updatedApp.recruitmentId,
+            referenceNumber: updatedApp.referenceNumber ?? undefined,
             submittedAt: now.toISOString(),
+            disabilityStatus: updatedApp.disabilityStatus,
+            requiresScribe: updatedApp.requiresScribe,
+            districtPreferences: updatedApp.districtPreferences
+              .filter((pref) => Boolean(pref.districtId))
+              .map((pref) => ({
+                districtId: pref.districtId!,
+                districtName: pref.district,
+                preferenceRank: pref.preferenceRank,
+              })),
           },
         });
 

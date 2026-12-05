@@ -1,8 +1,9 @@
 import { checkRedisConnectivity, createLogger } from '@parikshahub/config';
 import { RabbitMQClient } from '@parikshahub/messaging';
+import { HttpApplicationServiceClient } from './application-client.js';
 import { createExaminationApp } from './app.js';
 import { loadConfig } from './config.js';
-import { startApplicationSubmittedConsumer } from './consumer.js';
+import { startExaminationEventConsumers } from './consumer.js';
 import { checkDatabaseHealth, createPrismaClient } from './prisma.js';
 
 async function main(): Promise<void> {
@@ -15,22 +16,30 @@ async function main(): Promise<void> {
     logger,
   });
 
+  const applicationClient = new HttpApplicationServiceClient({
+    baseUrl: config.applicationServiceUrl,
+    adminSecret: config.adminSecret,
+    logger,
+  });
+
   await prisma.$connect();
   await prisma.serviceMetadata.upsert({
     where: { serviceName: config.serviceName },
-    update: { phase: 'phase-1' },
-    create: { serviceName: config.serviceName, phase: 'phase-1' },
+    update: { phase: 'block-2' },
+    create: { serviceName: config.serviceName, phase: 'block-2' },
   });
 
   await rabbitClient.connect();
-  await startApplicationSubmittedConsumer(
+  await startExaminationEventConsumers(
     rabbitClient,
     {
       queue: config.rabbitmqQueue,
+      paymentQueue: config.paymentEventsQueue,
       exchange: config.rabbitmqExchange,
     },
     logger,
     prisma,
+    applicationClient,
   );
 
   const app = createExaminationApp({
@@ -40,12 +49,19 @@ async function main(): Promise<void> {
     checkDatabase: () => checkDatabaseHealth(prisma),
     checkRabbitMQ: () => rabbitClient.checkHealth(),
     checkRedis: () => checkRedisConnectivity(config.redisUrl),
+    prisma,
+    jwtSecret: config.jwtSecret,
+    adminSecret: config.adminSecret,
+    applicationServiceUrl: config.applicationServiceUrl,
+    applicationClient,
+    defaultRequirePaymentSettlement: config.requirePaymentForAllocation,
   });
 
   const server = app.listen(config.port, () => {
     logger.info('Examination Service listening', {
       port: config.port,
       nodeEnv: config.nodeEnv,
+      applicationServiceUrl: config.applicationServiceUrl,
     });
   });
 

@@ -10,7 +10,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js",
     "prisma:generate": "prisma generate && node -e \"require('fs').writeFileSync('generated/prisma/package.json', JSON.stringify({type:'commonjs'}))\"",
-    "prisma:push": "prisma db push --skip-generate"
+    "prisma:push": "prisma db push --skip-generate",
+    "prisma:migrate:deploy": "prisma migrate deploy"
   },
   "dependencies": {
     "@parikshahub/config": "*",
@@ -18,11 +19,14 @@
     "@parikshahub/messaging": "*",
     "@prisma/client": "^6.6.0",
     "cors": "^2.8.5",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "zod": "^3.24.2"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
+    "@types/jsonwebtoken": "^9.0.9",
     "prisma": "^6.6.0",
     "typescript": "^5.8.2"
   }
