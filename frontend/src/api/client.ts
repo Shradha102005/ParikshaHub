@@ -192,6 +192,17 @@ export interface AllocationCentreView {
   accessibilityFacilities: AccessibilityFacilities;
 }
 
+export interface ExaminationCentreSummary extends AllocationCentreView {
+  stateId: string;
+  totalSeatCapacity: number;
+  allocatedSeats: number;
+  availableCapacity: number;
+  isActive: boolean;
+  isTestData?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface CandidateAllocationRecord {
   applicationId: string;
   candidateId: string;
@@ -217,6 +228,105 @@ export interface CandidateAllocationRecord {
   reason: string | null;
   allocatedAt: string | null;
   reallocatedAt?: string | null;
+}
+
+export type AdmitCardCandidateStatus =
+  | 'NOT_GENERATED'
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'READY'
+  | 'INVALIDATED'
+  | 'FAILED';
+
+export interface AdmitCardMetadata {
+  id: string;
+  admitCardNumber: string;
+  applicationId: string;
+  candidateId: string;
+  examId: string;
+  jobId: string;
+  batchId: string;
+  bucket?: string;
+  objectKey?: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  checksumSha256: string;
+  qrCodePayload: string;
+  centreId: string;
+  centreCode: string;
+  centreName: string;
+  districtName: string | null;
+  fullAddress: string;
+  examDate: string | null;
+  shift: string | null;
+  isValid?: boolean;
+  generatedAt: string;
+}
+
+export interface CandidateAdmitCardResponse {
+  applicationId: string;
+  examId: string;
+  status: AdmitCardCandidateStatus;
+  invalidationReason?: string | null;
+  admitCard: AdmitCardMetadata | null;
+  job: {
+    id: string;
+    batchId: string;
+    status: string;
+    attempts: number;
+    lastError: string | null;
+  } | null;
+}
+
+export interface AdminRecruitmentSummary extends Recruitment {
+  isTestData: boolean;
+  stats: {
+    totalApplications: number;
+    draftCount: number;
+    submittedCount: number;
+    paymentSettledCount: number;
+    feeWaivedCount: number;
+  };
+}
+
+export interface AdmitCardBatchDto {
+  id: string;
+  examId: string;
+  status: 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'COMPLETED_WITH_FAILURES' | 'FAILED';
+  totalJobs: number;
+  completedJobs: number;
+  failedJobs: number;
+  pendingJobs: number;
+  requestedAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface AdmitCardJobDto {
+  id: string;
+  applicationId: string;
+  candidateId: string;
+  status: 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
+  attempts: number;
+  maxAttempts: number;
+  lastError: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  admitCardNumber: string | null;
+}
+
+export interface AdmitCardFailureDto {
+  jobId: string;
+  batchId: string;
+  examId: string;
+  applicationId: string;
+  candidateId: string;
+  status: string;
+  attempts: number;
+  maxAttempts: number;
+  lastError: string | null;
+  updatedAt: string;
 }
 
 export interface ApiValidationIssue {
@@ -306,6 +416,25 @@ function requestExamJson<T>(
   token?: string | null,
 ): Promise<T> {
   return requestServiceJson<T>(EXAMINATION_API_URL, path, options, token);
+}
+
+async function downloadAuthenticatedFile(url: string, fileName: string): Promise<void> {
+  const token = getStoredToken();
+  const response = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, 'DOWNLOAD_FAILED', 'Failed to download file');
+  }
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
 }
 
 export const api = {
@@ -450,23 +579,11 @@ export const api = {
     );
   },
 
-  async downloadDocument(documentId: string, fileName: string): Promise<void> {
-    const token = getStoredToken();
-    const response = await fetch(`${APPLICATION_API_URL}/documents/${documentId}/download`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    });
-    if (!response.ok) {
-      throw new ApiError(response.status, 'DOWNLOAD_FAILED', 'Failed to download document');
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+  downloadDocument(documentId: string, fileName: string): Promise<void> {
+    return downloadAuthenticatedFile(
+      `${APPLICATION_API_URL}/documents/${documentId}/download`,
+      fileName,
+    );
   },
 
   initiatePayment(applicationId: string, idempotencyKey: string) {
@@ -526,6 +643,52 @@ export const api = {
       null,
     );
   },
+
+  adminListRecruitments(adminSecret: string, includeTest = false) {
+    const qs = includeTest ? '?includeTest=true' : '';
+    return requestJson<{ recruitments: AdminRecruitmentSummary[] }>(
+      `/internal/recruitments${qs}`,
+      { method: 'GET', headers: { 'x-admin-secret': adminSecret } },
+      null,
+    );
+  },
+
+  adminCreateRecruitment(
+    body: {
+      title: string;
+      description?: string;
+      totalVacancies?: number;
+      examinationFee?: number;
+      status?: 'DRAFT' | 'OPEN' | 'CLOSED';
+    },
+    adminSecret: string,
+  ) {
+    return requestJson<{ recruitment: Recruitment }>(
+      '/internal/recruitments',
+      {
+        method: 'POST',
+        headers: { 'x-admin-secret': adminSecret },
+        body: JSON.stringify({ ...body, isTestData: false }),
+      },
+      null,
+    );
+  },
+
+  adminUpdateRecruitmentStatus(
+    id: string,
+    status: 'DRAFT' | 'OPEN' | 'CLOSED',
+    adminSecret: string,
+  ) {
+    return requestJson<{ recruitment: Recruitment }>(
+      `/internal/recruitments/${id}`,
+      {
+        method: 'PATCH',
+        headers: { 'x-admin-secret': adminSecret },
+        body: JSON.stringify({ status }),
+      },
+      null,
+    );
+  },
 };
 
 export const examApi = {
@@ -536,6 +699,156 @@ export const examApi = {
   getApplicationAllocation(applicationId: string) {
     return requestExamJson<{ allocation: CandidateAllocationRecord }>(
       `/allocations/application/${applicationId}`,
+    );
+  },
+
+  listMyAdmitCards() {
+    return requestExamJson<{ admitCards: CandidateAdmitCardResponse[] }>('/admit-cards/me');
+  },
+
+  getAdmitCardStatus(applicationId: string) {
+    return requestExamJson<CandidateAdmitCardResponse>(
+      `/admit-cards/application/${applicationId}`,
+    );
+  },
+
+  downloadAdmitCard(applicationId: string, fileName: string): Promise<void> {
+    return downloadAuthenticatedFile(
+      `${EXAMINATION_API_URL}/admit-cards/application/${applicationId}/download`,
+      fileName,
+    );
+  },
+
+  adminGetAllocationSummary(examId: string, adminSecret: string) {
+    return requestExamJson<{
+      examId: string;
+      lifecycleStatus: ExaminationLifecycleStatus;
+      examDate?: string | null;
+      shift?: string | null;
+      totalEligible: number;
+      allocatedCount: number;
+      unallocatedCount: number;
+      reallocationRequiredCount?: number;
+      pendingCount: number;
+    }>(
+      `/allocations/summary?examId=${encodeURIComponent(examId)}`,
+      { method: 'GET', headers: { 'x-admin-secret': adminSecret } },
+      null,
+    );
+  },
+
+  adminUpsertExamSchedule(
+    examId: string,
+    body: { examDate: string | null; shift: string | null },
+    adminSecret: string,
+  ) {
+    return requestExamJson<{
+      schedule: { examId: string; examDate: string | null; shift: string | null };
+    }>(
+      `/examinations/${encodeURIComponent(examId)}/schedule`,
+      {
+        method: 'PUT',
+        headers: { 'x-admin-secret': adminSecret },
+        body: JSON.stringify(body),
+      },
+      null,
+    );
+  },
+
+  adminListCentres(adminSecret: string) {
+    return requestExamJson<{ centres: ExaminationCentreSummary[] }>(
+      '/centres',
+      { method: 'GET', headers: { 'x-admin-secret': adminSecret } },
+      null,
+    );
+  },
+
+  adminCreateCentre(
+    body: {
+      centreName: string;
+      centreCode: string;
+      districtId: string;
+      fullAddress: string;
+      totalSeatCapacity: number;
+      accessibilityFacilities?: Partial<AccessibilityFacilities>;
+    },
+    adminSecret: string,
+  ) {
+    return requestExamJson<{ centre: ExaminationCentreSummary }>(
+      '/centres',
+      {
+        method: 'POST',
+        headers: { 'x-admin-secret': adminSecret },
+        body: JSON.stringify({ ...body, isTestData: false }),
+      },
+      null,
+    );
+  },
+
+  adminRunAllocation(examId: string, adminSecret: string) {
+    return requestExamJson<{
+      examId: string;
+      lifecycleStatus: ExaminationLifecycleStatus;
+      totalEligible: number;
+      allocatedCount: number;
+      newlyAllocatedCount: number;
+      unallocatedCount: number;
+    }>(
+      '/allocations/run',
+      {
+        method: 'POST',
+        headers: { 'x-admin-secret': adminSecret },
+        body: JSON.stringify({ examId, syncFromApplicationService: true }),
+      },
+      null,
+    );
+  },
+
+  adminTriggerAdmitCards(examId: string, adminSecret: string) {
+    return requestExamJson<{
+      batch: AdmitCardBatchDto;
+      jobsCreated: number;
+      idempotentReplay: boolean;
+    }>(
+      '/admit-cards/generate',
+      {
+        method: 'POST',
+        headers: { 'x-admin-secret': adminSecret },
+        body: JSON.stringify({ examId }),
+      },
+      null,
+    );
+  },
+
+  adminListAdmitCardBatches(examId: string, adminSecret: string) {
+    return requestExamJson<{ examId: string; batches: AdmitCardBatchDto[] }>(
+      `/admit-cards/batches?examId=${encodeURIComponent(examId)}`,
+      { method: 'GET', headers: { 'x-admin-secret': adminSecret } },
+      null,
+    );
+  },
+
+  adminGetBatchDetail(batchId: string, adminSecret: string) {
+    return requestExamJson<{ batch: AdmitCardBatchDto; jobs: AdmitCardJobDto[] }>(
+      `/admit-cards/batches/${batchId}`,
+      { method: 'GET', headers: { 'x-admin-secret': adminSecret } },
+      null,
+    );
+  },
+
+  adminRecoverBatch(batchId: string, adminSecret: string) {
+    return requestExamJson<{ incompleteJobsFound: number; enqueuedCount: number }>(
+      `/admit-cards/batches/${batchId}/recover`,
+      { method: 'POST', headers: { 'x-admin-secret': adminSecret }, body: JSON.stringify({}) },
+      null,
+    );
+  },
+
+  adminListFailures(examId: string, adminSecret: string) {
+    return requestExamJson<{ failures: AdmitCardFailureDto[] }>(
+      `/admit-cards/failures?examId=${encodeURIComponent(examId)}`,
+      { method: 'GET', headers: { 'x-admin-secret': adminSecret } },
+      null,
     );
   },
 };

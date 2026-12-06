@@ -17,6 +17,12 @@ export interface ExaminationServiceConfig {
   adminSecret: string;
   paymentEventsQueue: string;
   requirePaymentForAllocation: boolean;
+  minioEndpoint: string;
+  minioAccessKey: string;
+  minioSecretKey: string;
+  minioBucket: string;
+  outboxPollIntervalMs: number;
+  outboxBatchSize: number;
 }
 
 export function loadConfig(): ExaminationServiceConfig {
@@ -51,5 +57,14 @@ export function loadConfig(): ExaminationServiceConfig {
     )!,
     requirePaymentForAllocation:
       (getEnv('ALLOCATION_REQUIRE_PAYMENT', 'false') ?? 'false').toLowerCase() === 'true',
+    minioEndpoint: getEnv('MINIO_ENDPOINT', 'http://localhost:9000')!,
+    minioAccessKey: getEnv('MINIO_ACCESS_KEY', getEnv('MINIO_ROOT_USER', 'pariksha_minio'))!,
+    minioSecretKey: getEnv(
+      'MINIO_SECRET_KEY',
+      getEnv('MINIO_ROOT_PASSWORD', 'change_me_minio_password'),
+    )!,
+    minioBucket: getEnv('MINIO_BUCKET', 'candidate-documents')!,
+    outboxPollIntervalMs: getIntEnv('OUTBOX_POLL_INTERVAL_MS', 1000),
+    outboxBatchSize: getIntEnv('OUTBOX_BATCH_SIZE', 25),
   };
 }

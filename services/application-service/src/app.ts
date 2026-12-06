@@ -245,6 +245,7 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
         createInternalApplicationsRouter({
           prisma: deps.prisma,
           adminSecret,
+          storage: deps.storage,
         }),
       );
     }

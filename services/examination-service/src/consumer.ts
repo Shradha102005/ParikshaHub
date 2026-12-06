@@ -34,6 +34,7 @@ function buildSnapshotFromPayload(
     submittedAt: payload.submittedAt,
     disabilityStatus: payload.disabilityStatus ?? false,
     requiresScribe: payload.requiresScribe ?? false,
+    isTestData: payload.isTestData ?? false,
     districtPreferences: payload.districtPreferences,
   };
 }
@@ -92,6 +93,7 @@ export async function handleApplicationSubmittedEvent(
             submittedAt: submittedDate,
             disabilityStatus: Boolean(snapshot.disabilityStatus),
             requiresScribe: Boolean(snapshot.requiresScribe),
+            isTestData: Boolean(snapshot.isTestData),
             ...(snapshot.paymentSettled
               ? {
                   paymentStatus: snapshot.paymentStatus ?? 'SUCCESS',
@@ -110,6 +112,7 @@ export async function handleApplicationSubmittedEvent(
             submittedAt: submittedDate,
             disabilityStatus: Boolean(snapshot.disabilityStatus),
             requiresScribe: Boolean(snapshot.requiresScribe),
+            isTestData: Boolean(snapshot.isTestData),
             paymentStatus: snapshot.paymentStatus ?? 'UNPAID',
             paymentSettled: Boolean(snapshot.paymentSettled),
             districtPreferences: sortedPrefs as unknown as Prisma.InputJsonValue,
@@ -149,15 +152,19 @@ export async function handlePaymentEvent(
   context: MessageContext,
   logger: StructuredLogger,
   prisma?: PrismaClient,
+  applicationClient?: ApplicationServiceClient,
 ): Promise<void> {
   if (prisma) {
-    const processed = await prisma.$transaction(async (tx) => {
+    const isSettledEvent =
+      envelope.payload.status === 'SUCCESS' || envelope.payload.status === 'WAIVED';
+
+    const txResult = await prisma.$transaction(async (tx) => {
       const existing = await tx.processedEvent.findUnique({
         where: { eventId: envelope.eventId },
         select: { eventId: true },
       });
       if (existing) {
-        return false;
+        return { processed: false, missingApp: false };
       }
 
       try {
@@ -169,7 +176,7 @@ export async function handlePaymentEvent(
         });
       } catch (err) {
         if (isPrismaUniqueViolation(err)) {
-          return false;
+          return { processed: false, missingApp: false };
         }
         throw err;
       }
@@ -180,9 +187,6 @@ export async function handlePaymentEvent(
       });
 
       if (app) {
-        const isSettledEvent =
-          envelope.payload.status === 'SUCCESS' || envelope.payload.status === 'WAIVED';
-
         // Never downgrade a previously settled payment/waiver on out-of-order event delivery.
         if (isSettledEvent || !app.paymentSettled) {
           await tx.submittedApplication.update({
@@ -193,12 +197,13 @@ export async function handlePaymentEvent(
             },
           });
         }
+        return { processed: true, missingApp: false };
       }
 
-      return true;
+      return { processed: true, missingApp: true };
     });
 
-    if (!processed) {
+    if (!txResult.processed) {
       logger.info('Duplicate payment event ignored by examination-service consumer', {
         eventId: envelope.eventId,
         correlationId: envelope.correlationId,
@@ -206,6 +211,54 @@ export async function handlePaymentEvent(
         applicationId: envelope.payload.applicationId,
       });
       return;
+    }
+
+    if (
+      txResult.missingApp &&
+      applicationClient &&
+      UUID_REGEX.test(envelope.payload.applicationId)
+    ) {
+      const snapshot = await applicationClient.getSubmittedApplication(
+        envelope.payload.applicationId,
+      );
+      if (snapshot) {
+        const sortedPrefs = [...snapshot.districtPreferences].sort(
+          (a, b) => a.preferenceRank - b.preferenceRank,
+        );
+        const submittedDate = new Date(snapshot.submittedAt);
+        const settled = isSettledEvent || Boolean(snapshot.paymentSettled);
+        const paymentStatus = isSettledEvent
+          ? envelope.payload.status
+          : (snapshot.paymentStatus ?? envelope.payload.status);
+
+        await prisma.submittedApplication.upsert({
+          where: { applicationId: snapshot.applicationId },
+          update: {
+            isTestData: Boolean(snapshot.isTestData),
+            ...(settled
+              ? {
+                  paymentStatus,
+                  paymentSettled: true,
+                }
+              : {}),
+          },
+          create: {
+            applicationId: snapshot.applicationId,
+            candidateId: snapshot.candidateId,
+            userId: snapshot.userId ?? null,
+            examId: snapshot.examId,
+            referenceNumber: snapshot.referenceNumber ?? null,
+            submittedAt: submittedDate,
+            disabilityStatus: Boolean(snapshot.disabilityStatus),
+            requiresScribe: Boolean(snapshot.requiresScribe),
+            isTestData: Boolean(snapshot.isTestData),
+            paymentStatus,
+            paymentSettled: settled,
+            districtPreferences: sortedPrefs as unknown as Prisma.InputJsonValue,
+            sourceEventId: envelope.eventId,
+          },
+        });
+      }
     }
   }
 
@@ -266,7 +319,8 @@ export async function startExaminationEventConsumers(
         ],
         validatePayload: validatePaymentEventV1Payload,
       },
-      (envelope, context) => handlePaymentEvent(envelope, context, logger, prisma),
+      (envelope, context) =>
+        handlePaymentEvent(envelope, context, logger, prisma, applicationClient),
     );
 
   return { applicationConsumerTag, paymentConsumerTag };

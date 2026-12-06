@@ -5,9 +5,11 @@ import {
   api,
   examApi,
   type AccessibilityFacilities,
+  type AdmitCardCandidateStatus,
   type AllocationStatus,
   type ApplicationPaymentSummary,
   type ApplicationRecord,
+  type CandidateAdmitCardResponse,
   type CandidateAllocationRecord,
   type PaymentStatus,
   type RazorpayCheckoutConfig,
@@ -15,6 +17,21 @@ import {
 import { loadRazorpayCheckoutScript } from '../api/razorpay.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+
+function admitCardBadgeClass(status: AdmitCardCandidateStatus): string {
+  switch (status) {
+    case 'READY':
+      return 'badge-paid';
+    case 'FAILED':
+    case 'INVALIDATED':
+      return 'badge-failed';
+    case 'PENDING':
+    case 'PROCESSING':
+      return 'badge-pending';
+    default:
+      return 'badge-draft';
+  }
+}
 
 function allocationBadgeClass(status: AllocationStatus): string {
   switch (status) {
@@ -78,7 +95,10 @@ export function ApplicationDetailPage() {
   const [application, setApplication] = useState<ApplicationRecord | null>(null);
   const [paymentSummary, setPaymentSummary] = useState<ApplicationPaymentSummary | null>(null);
   const [allocation, setAllocation] = useState<CandidateAllocationRecord | null>(null);
+  const [admitCardState, setAdmitCardState] = useState<CandidateAdmitCardResponse | null>(null);
   const [refreshingAllocation, setRefreshingAllocation] = useState(false);
+  const [refreshingAdmitCard, setRefreshingAdmitCard] = useState(false);
+  const [downloadingAdmitCard, setDownloadingAdmitCard] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createIdempotencyKey());
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
@@ -87,14 +107,35 @@ export function ApplicationDetailPage() {
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
 
+  const loadAdmitCard = useCallback(async (app: ApplicationRecord) => {
+    if (app.status !== 'SUBMITTED') {
+      setAdmitCardState(null);
+      return;
+    }
+    try {
+      const cardRes = await examApi.getAdmitCardStatus(app.id);
+      setAdmitCardState(cardRes);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setAdmitCardState(null);
+      }
+    }
+  }, []);
+
   const loadAllocation = useCallback(async (app: ApplicationRecord) => {
     if (app.status !== 'SUBMITTED') {
       setAllocation(null);
+      setAdmitCardState(null);
       return;
     }
     try {
       const allocRes = await examApi.getApplicationAllocation(app.id);
       setAllocation(allocRes.allocation);
+      if (allocRes.allocation.status === 'ALLOCATED') {
+        await loadAdmitCard(app);
+      } else {
+        setAdmitCardState(null);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setAllocation({
@@ -119,7 +160,7 @@ export function ApplicationDetailPage() {
         });
       }
     }
-  }, []);
+  }, [loadAdmitCard]);
 
   const loadData = useCallback(async () => {
     if (!id) return;
@@ -148,6 +189,32 @@ export function ApplicationDetailPage() {
       setError(err);
     } finally {
       setRefreshingAllocation(false);
+    }
+  };
+
+  const handleRefreshAdmitCard = async () => {
+    if (!application) return;
+    setError(null);
+    setRefreshingAdmitCard(true);
+    try {
+      await loadAdmitCard(application);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setRefreshingAdmitCard(false);
+    }
+  };
+
+  const handleDownloadAdmitCard = async () => {
+    if (!application || !admitCardState?.admitCard) return;
+    setError(null);
+    setDownloadingAdmitCard(true);
+    try {
+      await examApi.downloadAdmitCard(application.id, admitCardState.admitCard.fileName);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setDownloadingAdmitCard(false);
     }
   };
 
@@ -580,6 +647,94 @@ export function ApplicationDetailPage() {
               onClick={() => void handleRefreshAllocation()}
             >
               {refreshingAllocation ? 'Refreshing...' : 'Refresh Allocation Status'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {application?.status === 'SUBMITTED' &&
+        (allocation?.status === 'ALLOCATED' || admitCardState?.status === 'INVALIDATED') &&
+        admitCardState && (
+        <div className="card">
+          <h2>Admit Card</h2>
+
+          <table className="kv-table" style={{ marginBottom: '1rem' }}>
+            <tbody>
+              <tr>
+                <th>Generation Status</th>
+                <td>
+                  <span className={`badge ${admitCardBadgeClass(admitCardState.status)}`}>
+                    {admitCardState.status}
+                  </span>
+                </td>
+              </tr>
+              {admitCardState.admitCard && (
+                <>
+                  <tr>
+                    <th>Admit Card Number</th>
+                    <td>
+                      <code>{admitCardState.admitCard.admitCardNumber}</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <th>Generated At</th>
+                    <td>{new Date(admitCardState.admitCard.generatedAt).toLocaleString()}</td>
+                  </tr>
+                  <tr>
+                    <th>QR Verification ID</th>
+                    <td>
+                      <code>{admitCardState.admitCard.qrCodePayload}</code>
+                    </td>
+                  </tr>
+                </>
+              )}
+              {admitCardState.job?.lastError && (
+                <tr>
+                  <th>Last Error</th>
+                  <td>{admitCardState.job.lastError}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+
+          {admitCardState.status === 'NOT_GENERATED' && (
+            <div className="alert alert-info">
+              Admit card generation has not started for this examination yet.
+            </div>
+          )}
+
+          {(admitCardState.status === 'PENDING' || admitCardState.status === 'PROCESSING') && (
+            <div className="alert alert-info">
+              Your admit card PDF is currently queued/generating in the background. Click Refresh
+              Admit Card Status shortly.
+            </div>
+          )}
+
+          {admitCardState.status === 'INVALIDATED' && (
+            <div className="alert alert-error">
+              {admitCardState.invalidationReason ??
+                'Your examination centre allocation or schedule changed; this admit card is no longer valid for download.'}
+            </div>
+          )}
+
+          <div className="btn-row">
+            {admitCardState.status === 'READY' && admitCardState.admitCard && (
+              <button
+                type="button"
+                className="btn"
+                disabled={downloadingAdmitCard}
+                onClick={() => void handleDownloadAdmitCard()}
+              >
+                {downloadingAdmitCard ? 'Downloading PDF...' : 'Download Admit Card (PDF)'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={refreshingAdmitCard}
+              onClick={() => void handleRefreshAdmitCard()}
+            >
+              {refreshingAdmitCard ? 'Refreshing...' : 'Refresh Admit Card Status'}
             </button>
           </div>
         </div>

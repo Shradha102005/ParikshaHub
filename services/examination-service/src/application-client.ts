@@ -30,6 +30,7 @@ export interface SubmittedApplicationSnapshot {
   submittedAt: string;
   disabilityStatus: boolean;
   requiresScribe: boolean;
+  isTestData?: boolean;
   paymentStatus?: string;
   paymentSettled?: boolean;
   districtPreferences: SubmittedDistrictPreference[];

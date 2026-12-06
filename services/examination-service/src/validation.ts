@@ -81,6 +81,7 @@ export const createCentreSchema = z
       .max(100000),
     accessibilityFacilities: accessibilityFacilitiesSchema.optional(),
     isActive: z.boolean().optional(),
+    isTestData: z.boolean().optional(),
   })
   .strict();
 
@@ -100,6 +101,7 @@ export const updateCentreSchema = z
     totalSeatCapacity: z.number().int().positive().max(100000).optional(),
     accessibilityFacilities: accessibilityFacilitiesSchema.optional(),
     isActive: z.boolean().optional(),
+    isTestData: z.boolean().optional(),
   })
   .strict();
 
@@ -143,5 +145,53 @@ export const cancelCentreSchema = z
 export const reallocateExamSchema = z
   .object({
     examId: uuidSchema,
+  })
+  .strict();
+
+export const triggerAdmitCardGenerationSchema = z
+  .object({
+    examId: uuidSchema,
+  })
+  .strict();
+
+export const claimAdmitCardJobSchema = z
+  .object({
+    workerId: z.string().trim().min(1).max(120),
+    redelivered: z.boolean().optional(),
+  })
+  .strict();
+
+export const completeAdmitCardJobSchema = z
+  .object({
+    workerId: z.string().trim().min(1).max(120),
+    admitCardNumber: z.string().trim().min(1).max(120),
+    bucket: z.string().trim().min(1).max(120),
+    objectKey: z.string().trim().min(1).max(300),
+    fileName: z.string().trim().min(1).max(200),
+    fileSize: z.number().int().positive(),
+    checksumSha256: z.string().trim().min(32).max(128),
+    qrCodePayload: z.string().trim().min(1).max(1000),
+    centreId: uuidSchema,
+    centreCode: z.string().trim().min(1).max(60),
+    centreName: z.string().trim().min(1).max(200),
+    districtName: z.string().trim().max(120).nullable().optional(),
+    fullAddress: z.string().trim().min(1).max(500),
+    examDate: z.string().trim().max(40).nullable().optional(),
+    shift: z.string().trim().max(100).nullable().optional(),
+  })
+  .strict();
+
+export const failAdmitCardJobSchema = z
+  .object({
+    error: z.string().trim().min(1).max(1000),
+    retryable: z.boolean().optional(),
+    workerId: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+export const recoverAdmitCardJobsSchema = z
+  .object({
+    batchId: uuidSchema.optional(),
+    examId: uuidSchema.optional(),
   })
   .strict();

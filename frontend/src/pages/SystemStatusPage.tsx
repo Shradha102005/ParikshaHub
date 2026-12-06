@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   APPLICATION_API_URL,
   EVALUATION_API_URL,
@@ -82,6 +83,11 @@ export function SystemStatusPage() {
       <div className="card">
         <h1>ParikshaHub</h1>
         <p className="muted">Examination Management Platform</p>
+        <div className="btn-row">
+          <Link to="/admin/admit-cards" className="btn btn-secondary">
+            Admin Admit Card Generation Monitor
+          </Link>
+        </div>
       </div>
 
       <section className="card" aria-labelledby="system-status-heading">

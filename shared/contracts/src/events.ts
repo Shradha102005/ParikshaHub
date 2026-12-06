@@ -9,6 +9,9 @@ export const EVENT_TYPES = {
   PAYMENT_FAILED: 'PaymentFailed',
   PAYMENT_WAIVED: 'PaymentWaived',
   PAYMENT_RECONCILIATION_REQUIRED: 'PaymentReconciliationRequired',
+  ADMIT_CARD_GENERATION_REQUESTED: 'AdmitCardGenerationRequested',
+  ADMIT_CARD_GENERATED: 'AdmitCardGenerated',
+  ADMIT_CARD_GENERATION_FAILED: 'AdmitCardGenerationFailed',
 } as const;
 
 export const EVENT_ROUTING_KEYS = {
@@ -18,6 +21,9 @@ export const EVENT_ROUTING_KEYS = {
   PAYMENT_FAILED_V1: 'PaymentFailed.v1',
   PAYMENT_WAIVED_V1: 'PaymentWaived.v1',
   PAYMENT_RECONCILIATION_REQUIRED_V1: 'PaymentReconciliationRequired.v1',
+  ADMIT_CARD_GENERATION_REQUESTED_V1: 'AdmitCardGenerationRequested.v1',
+  ADMIT_CARD_GENERATED_V1: 'AdmitCardGenerated.v1',
+  ADMIT_CARD_GENERATION_FAILED_V1: 'AdmitCardGenerationFailed.v1',
 } as const;
 
 export interface EventEnvelope<TPayload = unknown> {
@@ -42,6 +48,7 @@ export interface ApplicationSubmittedV1Payload {
   examId: string;
   referenceNumber?: string;
   submittedAt: string;
+  isTestData?: boolean;
   disabilityStatus?: boolean;
   requiresScribe?: boolean;
   districtPreferences?: ApplicationDistrictPreferencePayload[];
@@ -58,6 +65,39 @@ export interface PaymentEventV1Payload {
   gatewayPaymentId?: string | null;
   reason?: string | null;
   occurredAt: string;
+}
+
+export interface AdmitCardGenerationRequestedV1Payload {
+  jobId: string;
+  batchId: string;
+  examId: string;
+  applicationId: string;
+  candidateId: string;
+  userId?: string | null;
+  requestedAt: string;
+}
+
+export interface AdmitCardGeneratedV1Payload {
+  admitCardId: string;
+  admitCardNumber: string;
+  jobId: string;
+  batchId: string;
+  examId: string;
+  applicationId: string;
+  candidateId: string;
+  objectKey: string;
+  generatedAt: string;
+}
+
+export interface AdmitCardGenerationFailedV1Payload {
+  jobId: string;
+  batchId: string;
+  examId: string;
+  applicationId: string;
+  candidateId: string;
+  attempt: number;
+  error: string;
+  failedAt: string;
 }
 
 export class EventValidationError extends Error {
@@ -162,6 +202,9 @@ export function validateApplicationSubmittedV1Payload(
   if (input.referenceNumber !== undefined && !isNonEmptyString(input.referenceNumber)) {
     errors.push('payload.referenceNumber must be a non-empty string when provided');
   }
+  if (input.isTestData !== undefined && typeof input.isTestData !== 'boolean') {
+    errors.push('payload.isTestData must be a boolean when provided');
+  }
   if (input.disabilityStatus !== undefined && typeof input.disabilityStatus !== 'boolean') {
     errors.push('payload.disabilityStatus must be a boolean when provided');
   }
@@ -205,6 +248,7 @@ export function validateApplicationSubmittedV1Payload(
       ? { referenceNumber: input.referenceNumber }
       : {}),
     submittedAt: input.submittedAt as string,
+    ...(typeof input.isTestData === 'boolean' ? { isTestData: input.isTestData } : {}),
     ...(typeof input.disabilityStatus === 'boolean'
       ? { disabilityStatus: input.disabilityStatus }
       : {}),
@@ -264,6 +308,45 @@ export function validatePaymentEventV1Payload(input: unknown): PaymentEventV1Pay
       : {}),
     ...(input.reason !== undefined ? { reason: input.reason as string | null } : {}),
     occurredAt: input.occurredAt as string,
+  };
+}
+
+export function validateAdmitCardGenerationRequestedV1Payload(
+  input: unknown,
+): AdmitCardGenerationRequestedV1Payload {
+  if (!isPlainObject(input)) {
+    throw new EventValidationError('AdmitCardGenerationRequested.v1 payload must be an object');
+  }
+
+  const errors: string[] = [];
+  if (!isNonEmptyString(input.jobId)) errors.push('payload.jobId must be a non-empty string');
+  if (!isNonEmptyString(input.batchId)) errors.push('payload.batchId must be a non-empty string');
+  if (!isNonEmptyString(input.examId)) errors.push('payload.examId must be a non-empty string');
+  if (!isNonEmptyString(input.applicationId)) {
+    errors.push('payload.applicationId must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.candidateId)) {
+    errors.push('payload.candidateId must be a non-empty string');
+  }
+  if (!isNonEmptyString(input.requestedAt) || !isValidIsoTimestamp(input.requestedAt)) {
+    errors.push('payload.requestedAt must be a valid ISO-8601 string');
+  }
+
+  if (errors.length > 0) {
+    throw new EventValidationError(
+      `Invalid AdmitCardGenerationRequested.v1 payload: ${errors.join('; ')}`,
+      errors,
+    );
+  }
+
+  return {
+    jobId: input.jobId as string,
+    batchId: input.batchId as string,
+    examId: input.examId as string,
+    applicationId: input.applicationId as string,
+    candidateId: input.candidateId as string,
+    ...(input.userId !== undefined ? { userId: input.userId as string | null } : {}),
+    requestedAt: input.requestedAt as string,
   };
 }
 

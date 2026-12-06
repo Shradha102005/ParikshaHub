@@ -8,11 +8,17 @@ import {
   type ApplicationServiceClient,
 } from './application-client.js';
 import { AppError } from './errors.js';
+import {
+  createAdmitCardsRouter,
+  createInternalAdmitCardWorkerRouter,
+} from './routes/admit-cards.routes.js';
 import { createAllocationsRouter } from './routes/allocations.routes.js';
 import { createCentresRouter } from './routes/centres.routes.js';
 import { createExaminationsRouter } from './routes/examinations.routes.js';
+import { AdmitCardService } from './services/admit-card.service.js';
 import { AllocationService } from './services/allocation.service.js';
 import { CentreService } from './services/centre.service.js';
+import type { AdmitCardStorage } from './storage/minio.js';
 
 export interface ExaminationAppDependencies {
   serviceName: string;
@@ -27,6 +33,9 @@ export interface ExaminationAppDependencies {
   applicationServiceUrl?: string;
   applicationClient?: ApplicationServiceClient;
   defaultRequirePaymentSettlement?: boolean;
+  storage?: AdmitCardStorage;
+  admitCardBucket?: string;
+  onOutboxCreated?: () => void;
 }
 
 export function createExaminationApp(deps: ExaminationAppDependencies): Express {
@@ -106,6 +115,31 @@ export function createExaminationApp(deps: ExaminationAppDependencies): Express 
       createAllocationsRouter({
         allocationService,
         jwtSecret,
+        adminSecret,
+      }),
+    );
+
+    const admitCardService = new AdmitCardService({
+      prisma: deps.prisma,
+      logger: deps.logger,
+      bucket: deps.admitCardBucket ?? deps.storage?.bucketName ?? 'candidate-documents',
+      onOutboxCreated: deps.onOutboxCreated,
+    });
+
+    app.use(
+      '/admit-cards',
+      createAdmitCardsRouter({
+        admitCardService,
+        storage: deps.storage,
+        jwtSecret,
+        adminSecret,
+      }),
+    );
+
+    app.use(
+      '/internal',
+      createInternalAdmitCardWorkerRouter({
+        admitCardService,
         adminSecret,
       }),
     );

@@ -87,7 +87,7 @@ export function RecruitmentDetailPage() {
               </tr>
               <tr>
                 <th>Examination Fee</th>
-                <td>₹{recruitment.examinationFee} (Phase 2: payment deferred)</td>
+                <td>₹{recruitment.examinationFee}</td>
               </tr>
               <tr>
                 <th>Application Window</th>

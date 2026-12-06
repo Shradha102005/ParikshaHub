@@ -395,6 +395,7 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
             examId: updatedApp.recruitmentId,
             referenceNumber: updatedApp.referenceNumber ?? undefined,
             submittedAt: now.toISOString(),
+            isTestData: updatedApp.recruitment.isTestData,
             disabilityStatus: updatedApp.disabilityStatus,
             requiresScribe: updatedApp.requiresScribe,
             districtPreferences: updatedApp.districtPreferences

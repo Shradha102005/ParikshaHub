@@ -667,6 +667,7 @@ export class AllocationService {
         submittedAt: submittedDate,
         disabilityStatus: Boolean(snapshot.disabilityStatus),
         requiresScribe: Boolean(snapshot.requiresScribe),
+        isTestData: Boolean(snapshot.isTestData),
         ...(snapshot.paymentSettled
           ? {
               paymentStatus: snapshot.paymentStatus ?? 'SUCCESS',
@@ -685,6 +686,7 @@ export class AllocationService {
         submittedAt: submittedDate,
         disabilityStatus: Boolean(snapshot.disabilityStatus),
         requiresScribe: Boolean(snapshot.requiresScribe),
+        isTestData: Boolean(snapshot.isTestData),
         paymentStatus: snapshot.paymentStatus ?? 'UNPAID',
         paymentSettled: Boolean(snapshot.paymentSettled),
         districtPreferences: prefs as unknown as Prisma.InputJsonValue,
@@ -855,7 +857,9 @@ export class AllocationService {
             };
           }
 
+          const examIsTestData = allSubmittedApps.some((a) => a.isTestData);
           const centres = await tx.examinationCentre.findMany({
+            where: { isTestData: examIsTestData },
             orderBy: [{ centreCode: 'asc' }, { id: 'asc' }],
           });
 
@@ -1264,6 +1268,21 @@ export class AllocationService {
         });
       }
 
+      if (affectedAllocations.length > 0) {
+        await tx.admitCard.updateMany({
+          where: {
+            examId,
+            centreId,
+            isValid: true,
+          },
+          data: {
+            isValid: false,
+            invalidatedAt: now,
+            invalidationReason: cancellationReason,
+          },
+        });
+      }
+
       const nextLifecycleStatus =
         affectedAllocations.length > 0 ||
         state.lifecycleStatus === ExaminationLifecycleStatus.REALLOCATION_REQUIRED
@@ -1430,7 +1449,11 @@ export class AllocationService {
             };
           }
 
+          const examIsTestData = affectedAllocations.some(
+            (a) => a.submittedApplication.isTestData,
+          );
           const centres = await tx.examinationCentre.findMany({
+            where: { isTestData: examIsTestData },
             orderBy: [{ centreCode: 'asc' }, { id: 'asc' }],
           });
 
@@ -1567,6 +1590,22 @@ export class AllocationService {
                 },
               });
             }
+          }
+
+          if (affectedAllocations.length > 0) {
+            await tx.admitCard.updateMany({
+              where: {
+                examId,
+                applicationId: { in: affectedAllocations.map((a) => a.applicationId) },
+                isValid: true,
+              },
+              data: {
+                isValid: false,
+                invalidatedAt: completedAt,
+                invalidationReason:
+                  'Candidate allocation changed via targeted reallocation; prior admit card is invalidated.',
+              },
+            });
           }
 
           const persistedApps = await tx.submittedApplication.findMany({

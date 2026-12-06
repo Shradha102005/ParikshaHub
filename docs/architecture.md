@@ -44,6 +44,7 @@ Background Workers:
    - Owns examination centres (`ExaminationCentre`), optional examination schedules (`ExaminationSchedule`), allocation lifecycle states (`ExaminationAllocationState`), batch history (`AllocationBatch`), centre cancellation records (`CancelledExamCentre`), allocation audit history (`AllocationHistory`), synced submitted application snapshots (`SubmittedApplication`), idempotent event deduplication (`ProcessedEvent`), and deterministic candidate allocations (`CandidateAllocation`) in `examination_db`.
    - Consumes `ApplicationSubmitted.v1` and payment settlement events (`PaymentInitiated.v1`, `PaymentSucceeded.v1`, `PaymentFailed.v1`, `PaymentWaived.v1`) from RabbitMQ, and validates Telangana master districts / syncs submitted applications via `application-service` HTTP APIs (never querying `application_db` directly).
    - Admin-controlled lifecycle: candidate submissions remain `PENDING` in `NOT_STARTED` until an administrator initiates `POST /allocations/run`; supports post-completion pending queues, centre cancellation (`POST /allocations/centres/:centreId/cancel`), and targeted reallocation (`POST /allocations/reallocate`) without disturbing unaffected centres.
+   - Block 3: Orchestrates asynchronous admit card generation batches (`AdmitCardBatch`, `AdmitCardJob`, `AdmitCard`), transactional outbox publishing (`AdmitCardGenerationRequested.v1`, `AdmitCardGenerated.v1`, `AdmitCardGenerationFailed.v1`), crash recovery sweeps, and MinIO PDF download streaming (`/admit-cards/*`).
    - Database: `examination_db`.
 
 3. **Evaluation Service (`services/evaluation-service`)**
@@ -54,8 +55,8 @@ Background Workers:
 ### Background Workers
 
 1. **Admit Card Worker (`workers/admit-card-worker`)**
-   - Independent Node.js process responsible for generating admit card PDFs and storing them in MinIO (future phases).
-   - Phase 1: Connects to RabbitMQ, verifies Redis and MinIO connectivity, exposes `/health` and `/ready` on port `3011`, logs lifecycle events, and handles `SIGINT`/`SIGTERM` gracefully.
+   - Independent Node.js process consuming `AdmitCardGenerationRequested.v1` (`noAck: false`, `prefetch: 1`) without direct database access. Fetches candidate info/photographs via `application-service` APIs, claims/completes jobs via `examination-service` APIs, generates PDF+QR documents (`pdfkit` + `qrcode`), uploads PDFs to MinIO, and runs startup crash recovery (`/internal/admit-cards/recover`).
+   - Exposes `/health` and `/ready` on port `3011` and handles `SIGINT`/`SIGTERM` cleanly.
 
 2. **Scoring Worker (`workers/scoring-worker`)**
    - Independent Node.js process responsible for asynchronous answer sheet scoring using MinIO-stored assets (future phases).
@@ -101,4 +102,4 @@ All asynchronous domain events use the shared `@parikshahub/contracts` envelope 
 - **No Cross-Service Queries:** Services never query another service's database directly; cross-domain state synchronization occurs via versioned RabbitMQ domain events backed by the transactional outbox in `application-service` and authenticated HTTP service APIs (`GET /locations/districts`, `GET /internal/applications/submitted`).
 - **Binary Storage Separation:** Uploaded documents and generated PDFs are stored in MinIO rather than PostgreSQL.
 
-See [docs/api-phase2.md](api-phase2.md), [docs/payments.md](payments.md), and [docs/examination-allocation.md](examination-allocation.md) for full specifications.
+See [docs/api-phase2.md](api-phase2.md), [docs/payments.md](payments.md), [docs/examination-allocation.md](examination-allocation.md), and [docs/admit-cards.md](admit-cards.md) for full specifications.

@@ -142,9 +142,12 @@ model Recruitment {
   applicationEndDate   DateTime
   examinationFee       Int               @default(500)
   status               RecruitmentStatus @default(DRAFT)
+  isTestData           Boolean           @default(false)
   createdAt            DateTime          @default(now())
   updatedAt            DateTime          @updatedAt
   applications         Application[]
+
+  @@index([status, isTestData])
 }
 
 model Application {

@@ -79,6 +79,7 @@ async function main(): Promise<void> {
         description: 'Automated Scenario 2 examination centre management and deterministic allocation demo',
         totalVacancies: 50,
         examinationFee: 500,
+        isTestData: true,
       }),
     },
   );
@@ -112,7 +113,7 @@ async function main(): Promise<void> {
         'Content-Type': 'application/json',
         'x-admin-secret': ADMIN_SECRET,
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ isTestData: true, ...payload }),
     });
     return body.centre;
   };
@@ -458,7 +459,7 @@ async function main(): Promise<void> {
   assert(forbiddenRes.status === 403, `Expected 403 cross-candidate block, got ${forbiddenRes.status}`);
   console.log('9. Verified candidate JWT allocation visibility & cross-candidate 403 isolation');
 
-  // Deactivate temporary Scenario 2 centres so future runs do not pick them up
+  // Deactivate temporary Scenario 2 centres and close temporary recruitment so future runs do not pick them up
   for (const cid of [c1.id, c2.id, c3.id, c4Replacement.id]) {
     await apiFetch(EXAM_API_URL, `/centres/${cid}`, {
       method: 'PATCH',
@@ -466,6 +467,21 @@ async function main(): Promise<void> {
       body: JSON.stringify({ isActive: false }),
     });
   }
+  await apiFetch(APP_API_URL, `/internal/recruitments/${examId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'x-admin-secret': ADMIN_SECRET },
+    body: JSON.stringify({ status: 'CLOSED' }),
+  });
+
+  // Confirm candidate-facing GET /recruitments excludes Scenario 2 test recruitment
+  const { body: publicRecs } = await apiFetch<{ recruitments: Array<{ id: string }> }>(
+    APP_API_URL,
+    '/recruitments',
+  );
+  assert(
+    !publicRecs.recruitments.some((r) => r.id === examId),
+    'Public GET /recruitments must exclude Scenario 2 test recruitment',
+  );
 
   console.log('=== Scenario 2 PASSED ===');
 }

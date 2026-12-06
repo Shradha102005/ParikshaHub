@@ -31,6 +31,7 @@ export function createRecruitmentRouter(deps: RecruitmentRouterDeps): Router {
       const recruitments = await deps.prisma.recruitment.findMany({
         where: {
           status: { in: statusFilter },
+          isTestData: false,
         },
         orderBy: { applicationStartDate: 'desc' },
       });
@@ -48,7 +49,7 @@ export function createRecruitmentRouter(deps: RecruitmentRouterDeps): Router {
         where: { id },
       });
 
-      if (!recruitment || recruitment.status === RecruitmentStatus.DRAFT) {
+      if (!recruitment || recruitment.status === RecruitmentStatus.DRAFT || recruitment.isTestData) {
         throw new NotFoundError('Recruitment not found');
       }
 

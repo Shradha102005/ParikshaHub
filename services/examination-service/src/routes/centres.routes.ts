@@ -1,5 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { requireAdminSecret } from '../auth.js';
+import { requireAdminSecret, verifyAdminSecret } from '../auth.js';
 import { BadRequestError } from '../errors.js';
 import type { AllocationService } from '../services/allocation.service.js';
 import type { CentreService } from '../services/centre.service.js';
@@ -85,10 +85,17 @@ export function createCentresRouter(deps: CentresRouterDeps): Router {
         else throw new BadRequestError('isActive query parameter must be "true" or "false"');
       }
 
+      const isAdmin = verifyAdminSecret(req.header('x-admin-secret'), deps.adminSecret);
+      const includeTest =
+        isAdmin &&
+        typeof req.query.includeTest === 'string' &&
+        req.query.includeTest.trim().toLowerCase() === 'true';
+
       const centres = await deps.centreService.listCentres({
         districtId,
         isActive,
         examId,
+        includeTest,
       });
 
       res.status(200).json({ centres });
@@ -106,7 +113,11 @@ export function createCentresRouter(deps: CentresRouterDeps): Router {
           ? parseUuid(rawExamId.trim(), 'examId')
           : undefined;
 
-      const centre = await deps.centreService.getCentreById(id, { examId });
+      const isAdmin = verifyAdminSecret(req.header('x-admin-secret'), deps.adminSecret);
+      const centre = await deps.centreService.getCentreById(id, {
+        examId,
+        includeTest: isAdmin,
+      });
       res.status(200).json({ centre });
     } catch (err) {
       next(err);

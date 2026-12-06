@@ -147,6 +147,8 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      minio:
+        condition: service_healthy
     environment:
       NODE_ENV: ${NODE_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -156,6 +158,12 @@ services:
       REDIS_URL: redis://redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-pariksha_mq}:${RABBITMQ_PASSWORD:-change_me_rabbitmq_password}@rabbitmq:5672/
       RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-parikshahub.events}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-pariksha_minio}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-change_me_minio_password}
+      MINIO_BUCKET: ${MINIO_BUCKET:-candidate-documents}
+      OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-1000}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-25}
       APPLICATION_SERVICE_URL: http://application-service:3001
       JWT_SECRET: ${JWT_SECRET:-change_me_jwt_signing_secret_at_least_32_chars}
       PAYMENT_ADMIN_SECRET: ${PAYMENT_ADMIN_SECRET:-change_me_payment_admin_secret}
@@ -223,6 +231,10 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      application-service:
+        condition: service_healthy
+      examination-service:
+        condition: service_healthy
     environment:
       NODE_ENV: ${NODE_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -231,6 +243,13 @@ services:
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-pariksha_mq}:${RABBITMQ_PASSWORD:-change_me_rabbitmq_password}@rabbitmq:5672/
       RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-parikshahub.events}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-pariksha_minio}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-change_me_minio_password}
+      MINIO_BUCKET: ${MINIO_BUCKET:-candidate-documents}
+      APPLICATION_SERVICE_URL: http://application-service:3001
+      EXAMINATION_SERVICE_URL: http://examination-service:3002
+      PAYMENT_ADMIN_SECRET: ${PAYMENT_ADMIN_SECRET:-change_me_payment_admin_secret}
+      EXAMINATION_ADMIN_SECRET: ${EXAMINATION_ADMIN_SECRET:-${PAYMENT_ADMIN_SECRET:-change_me_payment_admin_secret}}
     ports:
       - "${ADMIT_CARD_WORKER_PORT:-3011}:3011"
     healthcheck:

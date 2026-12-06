@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout.tsx';
 import { ProtectedRoute } from './components/ProtectedRoute.tsx';
 import { AuthProvider } from './context/AuthContext.tsx';
+import { AdminAdmitCardsPage } from './pages/AdminAdmitCardsPage.tsx';
 import { ApplicationConfirmationPage } from './pages/ApplicationConfirmationPage.tsx';
 import { ApplicationDetailPage } from './pages/ApplicationDetailPage.tsx';
 import { ApplicationFormPage } from './pages/ApplicationFormPage.tsx';
@@ -23,6 +24,8 @@ export function App() {
           <Route element={<Layout />}>
             <Route path="/" element={<Navigate to="/recruitments" replace />} />
             <Route path="/status" element={<SystemStatusPage />} />
+            <Route path="/admin" element={<AdminAdmitCardsPage />} />
+            <Route path="/admin/admit-cards" element={<AdminAdmitCardsPage />} />
             <Route path="/register" element={<RegisterPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/recruitments" element={<RecruitmentsPage />} />

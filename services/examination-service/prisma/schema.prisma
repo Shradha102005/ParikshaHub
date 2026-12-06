@@ -65,6 +65,7 @@ model ExaminationCentre {
   totalSeatCapacity       Int
   accessibilityFacilities Json?
   isActive                Boolean               @default(true)
+  isTestData              Boolean               @default(false)
   createdAt               DateTime              @default(now())
   updatedAt               DateTime              @updatedAt
   allocations             CandidateAllocation[]
@@ -74,6 +75,7 @@ model ExaminationCentre {
   @@index([stateId])
   @@index([districtId])
   @@index([isActive, districtId])
+  @@index([isActive, isTestData, districtId])
 }
 
 model SubmittedApplication {
@@ -86,6 +88,7 @@ model SubmittedApplication {
   submittedAt         DateTime
   disabilityStatus    Boolean              @default(false)
   requiresScribe      Boolean              @default(false)
+  isTestData          Boolean              @default(false)
   paymentStatus       String               @default("UNPAID")
   paymentSettled      Boolean              @default(false)
   districtPreferences Json
@@ -94,6 +97,7 @@ model SubmittedApplication {
   updatedAt           DateTime             @updatedAt
   allocation          CandidateAllocation?
 
+  @@index([examId, isTestData])
   @@index([examId, submittedAt, applicationId])
   @@index([userId])
   @@index([candidateId, examId])
@@ -209,4 +213,120 @@ model AllocationHistory {
 
   @@index([examId, occurredAt])
   @@index([applicationId, occurredAt])
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+}
+
+enum AdmitCardBatchStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  COMPLETED_WITH_FAILURES
+  FAILED
+}
+
+enum AdmitCardJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model OutboxEvent {
+  id          String       @id @default(uuid()) @db.Uuid
+  aggregateId String
+  eventType   String
+  payload     Json
+  status      OutboxStatus @default(PENDING)
+  createdAt   DateTime     @default(now())
+  publishedAt DateTime?
+
+  @@index([status, createdAt])
+  @@index([aggregateId])
+}
+
+model AdmitCardBatch {
+  id            String               @id @default(uuid()) @db.Uuid
+  examId        String
+  status        AdmitCardBatchStatus @default(QUEUED)
+  totalJobs     Int                  @default(0)
+  completedJobs Int                  @default(0)
+  failedJobs    Int                  @default(0)
+  requestedAt   DateTime             @default(now())
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  jobs          AdmitCardJob[]
+  admitCards    AdmitCard[]
+
+  @@index([examId, requestedAt])
+  @@index([examId, status])
+}
+
+model AdmitCardJob {
+  id             String             @id @default(uuid()) @db.Uuid
+  batchId        String             @db.Uuid
+  batch          AdmitCardBatch     @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  examId         String
+  applicationId  String
+  candidateId    String
+  userId         String?
+  status         AdmitCardJobStatus @default(PENDING)
+  attempts       Int                @default(0)
+  maxAttempts    Int                @default(5)
+  lockedByWorker String?
+  lastError      String?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  admitCard      AdmitCard?
+
+  @@unique([batchId, applicationId])
+  @@index([examId, status])
+  @@index([batchId, status])
+  @@index([applicationId])
+}
+
+model AdmitCard {
+  id              String         @id @default(uuid()) @db.Uuid
+  admitCardNumber String         @unique
+  applicationId   String         @unique
+  candidateId     String
+  userId          String?
+  examId          String
+  jobId           String         @unique @db.Uuid
+  job             AdmitCardJob   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  batchId         String         @db.Uuid
+  batch           AdmitCardBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  bucket          String
+  objectKey       String         @unique
+  fileName        String
+  mimeType        String         @default("application/pdf")
+  fileSize        Int
+  checksumSha256  String
+  qrCodePayload   String
+  centreId        String         @db.Uuid
+  centreCode      String
+  centreName      String
+  districtName    String?
+  fullAddress     String
+  examDate           String?
+  shift              String?
+  isValid            Boolean        @default(true)
+  invalidatedAt      DateTime?
+  invalidationReason String?
+  generatedAt        DateTime       @default(now())
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@unique([candidateId, examId])
+  @@index([examId])
+  @@index([examId, isValid])
+  @@index([userId])
+  @@index([batchId])
 }

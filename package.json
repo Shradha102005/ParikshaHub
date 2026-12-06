@@ -22,6 +22,7 @@
     "prisma:seed": "npm run prisma:seed --workspace=@parikshahub/application-service",
     "scenario:1": "tsx scripts/scenario1-payment.ts",
     "scenario:2": "tsx scripts/scenario2-allocation.ts",
+    "scenario:4": "tsx scripts/scenario4-admit-card.ts",
     "dev:frontend": "npm run dev --workspace=@parikshahub/frontend",
     "test": "vitest run tests/unit",
     "test:unit": "vitest run tests/unit",

@@ -20,6 +20,7 @@ export interface CreateCentreInput {
   totalSeatCapacity: number;
   accessibilityFacilities?: AccessibilityFacilities;
   isActive?: boolean;
+  isTestData?: boolean;
 }
 
 export interface UpdateCentreInput {
@@ -31,6 +32,7 @@ export interface UpdateCentreInput {
   totalSeatCapacity?: number;
   accessibilityFacilities?: AccessibilityFacilities;
   isActive?: boolean;
+  isTestData?: boolean;
 }
 
 export interface CentreSummaryDto {
@@ -46,6 +48,7 @@ export interface CentreSummaryDto {
   availableCapacity: number;
   accessibilityFacilities: AccessibilityFacilities;
   isActive: boolean;
+  isTestData: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -54,6 +57,7 @@ export interface CentreListFilter {
   districtId?: string;
   isActive?: boolean;
   examId?: string;
+  includeTest?: boolean;
 }
 
 export class CentreService {
@@ -182,6 +186,7 @@ export class CentreService {
       totalSeatCapacity: number;
       accessibilityFacilities: unknown;
       isActive: boolean;
+      isTestData: boolean;
       createdAt: Date;
       updatedAt: Date;
     },
@@ -200,6 +205,7 @@ export class CentreService {
       availableCapacity: Math.max(0, centre.totalSeatCapacity - allocatedSeats),
       accessibilityFacilities: parseAccessibilityFacilities(centre.accessibilityFacilities),
       isActive: centre.isActive,
+      isTestData: centre.isTestData,
       createdAt: centre.createdAt.toISOString(),
       updatedAt: centre.updatedAt.toISOString(),
     };
@@ -225,6 +231,7 @@ export class CentreService {
           totalSeatCapacity: input.totalSeatCapacity,
           accessibilityFacilities: facilities as unknown as Prisma.InputJsonValue,
           isActive: input.isActive ?? true,
+          isTestData: input.isTestData ?? false,
         },
       });
       return this.toDto(created, 0);
@@ -312,6 +319,7 @@ export class CentreService {
               ? { accessibilityFacilities: nextFacilities }
               : {}),
             ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+            ...(input.isTestData !== undefined ? { isTestData: input.isTestData } : {}),
           },
         });
 
@@ -333,6 +341,7 @@ export class CentreService {
       where: {
         ...(filter.districtId ? { districtId: filter.districtId } : {}),
         ...(filter.isActive !== undefined ? { isActive: filter.isActive } : {}),
+        ...(filter.includeTest ? {} : { isTestData: false }),
       },
       orderBy: [{ centreCode: 'asc' }, { id: 'asc' }],
     });
@@ -348,10 +357,10 @@ export class CentreService {
 
   public async getCentreById(
     id: string,
-    options: { examId?: string } = {},
+    options: { examId?: string; includeTest?: boolean } = {},
   ): Promise<CentreSummaryDto> {
     const centre = await this.prisma.examinationCentre.findUnique({ where: { id } });
-    if (!centre) {
+    if (!centre || (!options.includeTest && centre.isTestData)) {
       throw new NotFoundError('Examination centre not found');
     }
     const occupancyMap = await this.getCentreOccupancyMap(

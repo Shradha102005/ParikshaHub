@@ -3,13 +3,30 @@ import { Link } from 'react-router-dom';
 import {
   api,
   examApi,
+  type AdmitCardCandidateStatus,
   type AllocationStatus,
   type ApplicationRecord,
+  type CandidateAdmitCardResponse,
   type CandidateAllocationRecord,
   type PaymentRecord,
   type PaymentStatus,
   type Recruitment,
 } from '../api/client.ts';
+
+function admitCardBadgeClass(status: AdmitCardCandidateStatus): string {
+  switch (status) {
+    case 'READY':
+      return 'badge-paid';
+    case 'FAILED':
+    case 'INVALIDATED':
+      return 'badge-failed';
+    case 'PENDING':
+    case 'PROCESSING':
+      return 'badge-pending';
+    default:
+      return 'badge-draft';
+  }
+}
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 
@@ -45,6 +62,7 @@ export function DashboardPage() {
   const [recruitments, setRecruitments] = useState<Recruitment[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [allocations, setAllocations] = useState<CandidateAllocationRecord[]>([]);
+  const [admitCards, setAdmitCards] = useState<CandidateAdmitCardResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -52,17 +70,19 @@ export function DashboardPage() {
     let active = true;
     const load = async () => {
       try {
-        const [appsRes, recRes, payRes, allocRes] = await Promise.all([
+        const [appsRes, recRes, payRes, allocRes, admitCardRes] = await Promise.all([
           api.listApplications(),
           api.listRecruitments(),
           api.listPayments(),
           examApi.listMyAllocations().catch(() => ({ allocations: [] })),
+          examApi.listMyAdmitCards().catch(() => ({ admitCards: [] })),
         ]);
         if (!active) return;
         setApplications(appsRes.applications);
         setRecruitments(recRes.recruitments);
         setPayments(payRes.payments);
         setAllocations(allocRes.allocations);
+        setAdmitCards(admitCardRes.admitCards);
       } catch (err) {
         if (active) setError(err);
       } finally {
@@ -87,6 +107,11 @@ export function DashboardPage() {
   const allocationByApp = new Map<string, CandidateAllocationRecord>();
   for (const a of allocations) {
     allocationByApp.set(a.applicationId, a);
+  }
+
+  const admitCardByApp = new Map<string, CandidateAdmitCardResponse>();
+  for (const ac of admitCards) {
+    admitCardByApp.set(ac.applicationId, ac);
   }
 
   return (
@@ -128,8 +153,13 @@ export function DashboardPage() {
             {applications.map((app) => {
               const payment = latestPaymentByApp.get(app.id);
               const allocation = allocationByApp.get(app.id);
+              const admitCardState = admitCardByApp.get(app.id);
               const effectiveAllocStatus: AllocationStatus | null =
                 app.status === 'SUBMITTED' ? (allocation?.status ?? 'PENDING') : null;
+              const effectiveAdmitCardStatus: AdmitCardCandidateStatus | null =
+                app.status === 'SUBMITTED'
+                  ? (admitCardState?.status ?? 'NOT_GENERATED')
+                  : null;
               return (
                 <li
                   key={app.id}
@@ -160,6 +190,11 @@ export function DashboardPage() {
                           CENTRE: {effectiveAllocStatus}
                         </span>
                       )}
+                      {effectiveAdmitCardStatus && (
+                        <span className={`badge ${admitCardBadgeClass(effectiveAdmitCardStatus)}`}>
+                          ADMIT CARD: {effectiveAdmitCardStatus}
+                        </span>
+                      )}
                     </div>
                   </div>
                   {app.referenceNumber && (
@@ -174,9 +209,14 @@ export function DashboardPage() {
                       {allocation.centre.districtName ?? allocation.centre.districtId}
                     </div>
                   )}
+                  {admitCardState?.status === 'READY' && admitCardState.admitCard && (
+                    <div className="muted" style={{ fontSize: '0.9rem', marginTop: '0.25rem' }}>
+                      Admit Card: <code>{admitCardState.admitCard.admitCardNumber}</code>
+                    </div>
+                  )}
                   <div className="btn-row" style={{ marginTop: '0.6rem' }}>
                     <Link to={`/applications/${app.id}`} className="btn btn-secondary">
-                      View Details & Payment
+                      View Details, Payment & Admit Card
                     </Link>
                     {app.status === 'DRAFT' && (
                       <Link to={`/applications/${app.id}/edit`} className="btn">
