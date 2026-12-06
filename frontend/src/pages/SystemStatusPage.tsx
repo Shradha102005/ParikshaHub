@@ -85,7 +85,10 @@ export function SystemStatusPage() {
         <p className="muted">Examination Management Platform</p>
         <div className="btn-row">
           <Link to="/admin/admit-cards" className="btn btn-secondary">
-            Admin Admit Card Generation Monitor
+            Admin Console: Recruitments, Allocation & Admit Cards
+          </Link>
+          <Link to="/admin/evaluation" className="btn btn-secondary">
+            Admin Console: Scanning, Answer Keys & Results
           </Link>
         </div>
       </div>

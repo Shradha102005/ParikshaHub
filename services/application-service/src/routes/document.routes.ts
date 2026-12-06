@@ -1,8 +1,21 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import multer from 'multer';
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { ApplicationStatus, DocumentType, Role, type PrismaClient } from '../../generated/prisma/index.js';
+import {
+  EVENT_ROUTING_KEYS,
+  EVENT_TYPES,
+  createEventEnvelope,
+  type CandidatePhotoUpdatedV1Payload,
+} from '@parikshahub/contracts';
+import {
+  ApplicationStatus,
+  DocumentType,
+  OutboxStatus,
+  Prisma,
+  Role,
+  type PrismaClient,
+} from '../../generated/prisma/index.js';
 import { createAuthMiddleware, requireRole } from '../auth/middleware.js';
 import {
   BadGatewayError,
@@ -11,6 +24,7 @@ import {
   ForbiddenError,
   NotFoundError,
   PayloadTooLargeError,
+  UnauthorizedError,
 } from '../errors.js';
 import type { DocumentStorage } from '../storage/minio.js';
 import { parseUuid } from '../validation.js';
@@ -19,6 +33,8 @@ export interface DocumentRouterDeps {
   prisma: PrismaClient;
   jwtSecret: string;
   storage: DocumentStorage;
+  adminSecret?: string;
+  onOutboxCreated?: () => void;
 }
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024; // 2 MB
@@ -285,6 +301,151 @@ export function createDocumentRouter(deps: DocumentRouterDeps): Router {
       next(err);
     }
   });
+
+  // Post-submission targeted photograph update (triggers targeted admit-card regeneration via CandidatePhotoUpdated.v1)
+  router.post(
+    '/applications/:id/photo-update',
+    handleMultipartUpload,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const adminHeader = req.header('x-admin-secret');
+        let isAdmin = false;
+        let callerUserId: string | null = null;
+        if (adminHeader && deps.adminSecret) {
+          const a = Buffer.from(adminHeader, 'utf8');
+          const b = Buffer.from(deps.adminSecret, 'utf8');
+          if (a.length !== b.length || !timingSafeEqual(a, b)) {
+            throw new UnauthorizedError('Invalid x-admin-secret header');
+          }
+          isAdmin = true;
+        } else {
+          await new Promise<void>((resolve, reject) => {
+            authenticate(req, res, (err?: unknown) => (err ? reject(err) : resolve()));
+          });
+          callerUserId = req.auth!.userId;
+        }
+
+        const applicationId = parseUuid(req.params.id, 'applicationId');
+        const file = req.file;
+        if (!file) {
+          throw new BadRequestError('A file upload (field name "file") is required');
+        }
+
+        const application = await deps.prisma.application.findUnique({
+          where: { id: applicationId },
+          include: {
+            candidate: { select: { userId: true } },
+          },
+        });
+        if (!application) {
+          throw new NotFoundError('Application not found');
+        }
+        if (!isAdmin && application.candidate.userId !== callerUserId) {
+          throw new ForbiddenError('You do not have access to update photograph for this application');
+        }
+
+        const allowedMimes = ALLOWED_MIME_BY_TYPE[DocumentType.PHOTOGRAPH];
+        if (!allowedMimes.includes(file.mimetype)) {
+          throw new BadRequestError(
+            `Unsupported MIME type "${file.mimetype}" for PHOTOGRAPH. Allowed: ${allowedMimes.join(', ')}`,
+          );
+        }
+        if (file.size <= 0 || file.size > MAX_PHOTO_BYTES) {
+          throw new BadRequestError('Photograph size must be between 1 byte and 2 MB');
+        }
+
+        const ext = MIME_EXTENSION[file.mimetype] ?? '.png';
+        const objectKey = `applications/${application.id}/photograph/${randomUUID()}${ext}`;
+        const safeFileName = sanitizeFileName(file.originalname);
+
+        await deps.storage.uploadObject({
+          key: objectKey,
+          body: file.buffer,
+          contentType: file.mimetype,
+        });
+
+        const existing = await deps.prisma.applicationDocument.findUnique({
+          where: {
+            applicationId_documentType: {
+              applicationId: application.id,
+              documentType: DocumentType.PHOTOGRAPH,
+            },
+          },
+          select: { objectKey: true },
+        });
+
+        const now = new Date();
+        const document = await deps.prisma.$transaction(async (tx) => {
+          const doc = await tx.applicationDocument.upsert({
+            where: {
+              applicationId_documentType: {
+                applicationId: application.id,
+                documentType: DocumentType.PHOTOGRAPH,
+              },
+            },
+            update: {
+              objectKey,
+              fileName: safeFileName,
+              mimeType: file.mimetype,
+              fileSize: file.size,
+              uploadedAt: now,
+            },
+            create: {
+              applicationId: application.id,
+              documentType: DocumentType.PHOTOGRAPH,
+              objectKey,
+              fileName: safeFileName,
+              mimeType: file.mimetype,
+              fileSize: file.size,
+              uploadedAt: now,
+            },
+          });
+
+          if (application.status === ApplicationStatus.SUBMITTED) {
+            const outboxId = randomUUID();
+            const envelope = createEventEnvelope<CandidatePhotoUpdatedV1Payload>({
+              eventId: outboxId,
+              eventType: EVENT_TYPES.CANDIDATE_PHOTO_UPDATED,
+              eventVersion: 'v1',
+              timestamp: now.toISOString(),
+              payload: {
+                applicationId: application.id,
+                candidateId: application.candidateId,
+                userId: application.candidate.userId,
+                examId: application.recruitmentId,
+                objectKey,
+                updatedAt: now.toISOString(),
+              },
+            });
+            await tx.outboxEvent.create({
+              data: {
+                id: outboxId,
+                aggregateId: application.id,
+                eventType: EVENT_ROUTING_KEYS.CANDIDATE_PHOTO_UPDATED_V1,
+                payload: envelope as unknown as Prisma.InputJsonValue,
+                status: OutboxStatus.PENDING,
+              },
+            });
+          }
+          return doc;
+        });
+
+        if (existing?.objectKey && existing.objectKey !== objectKey) {
+          await deps.storage.deleteObject(existing.objectKey).catch(() => undefined);
+        }
+        deps.onOutboxCreated?.();
+
+        const photoUpdateTriggered = application.status === ApplicationStatus.SUBMITTED;
+        res.status(200).json({
+          document,
+          photoUpdateTriggered,
+          photoUpdateEventQueued: photoUpdateTriggered,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   return router;
 }

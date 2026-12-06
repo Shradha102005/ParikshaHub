@@ -36,10 +36,41 @@ export interface SubmittedApplicationSnapshot {
   districtPreferences: SubmittedDistrictPreference[];
 }
 
+export interface RecruitmentSummaryForScheduler {
+  id: string;
+  title: string;
+  status: string;
+  isTestData: boolean;
+  applicationStartDate: string;
+  applicationEndDate: string;
+}
+
+export interface ApplicationSummaryContact {
+  applicationId: string;
+  candidateId: string;
+  userId?: string | null;
+  examId: string;
+  referenceNumber?: string | null;
+  fullName?: string | null;
+  email?: string | null;
+  mobile?: string | null;
+}
+
 export interface ApplicationServiceClient {
   listActiveDistricts(): Promise<MasterDistrictInfo[]>;
   listSubmittedApplications(examId?: string): Promise<SubmittedApplicationSnapshot[]>;
   getSubmittedApplication(applicationId: string): Promise<SubmittedApplicationSnapshot | null>;
+  listRecruitments?(includeTest?: boolean): Promise<RecruitmentSummaryForScheduler[]>;
+  getApplicationSummary?(applicationId: string): Promise<ApplicationSummaryContact | null>;
+  dispatchNotification?(input: {
+    channel: 'SMS' | 'WHATSAPP';
+    idempotencyKey: string;
+    recipient: string;
+    candidateId?: string;
+    applicationId?: string;
+    eventType: string;
+    messageBody: string;
+  }): Promise<{ delivered: boolean; duplicateSkipped?: boolean }>;
 }
 
 export class HttpApplicationServiceClient implements ApplicationServiceClient {
@@ -146,5 +177,68 @@ export class HttpApplicationServiceClient implements ApplicationServiceClient {
     return Array.isArray(body.applications) && body.applications.length > 0
       ? body.applications[0]
       : null;
+  }
+
+  public async listRecruitments(
+    includeTest = false,
+  ): Promise<RecruitmentSummaryForScheduler[]> {
+    const qs = includeTest ? '?includeTest=true' : '';
+    const response = await fetch(`${this.baseUrl}/internal/recruitments${qs}`, {
+      method: 'GET',
+      headers: { 'x-admin-secret': this.adminSecret },
+    });
+    if (!response.ok) {
+      throw new UpstreamUnavailableError(
+        `application-service /internal/recruitments returned HTTP ${response.status}`,
+      );
+    }
+    const body = (await response.json()) as { recruitments?: RecruitmentSummaryForScheduler[] };
+    return Array.isArray(body.recruitments) ? body.recruitments : [];
+  }
+
+  public async getApplicationSummary(
+    applicationId: string,
+  ): Promise<ApplicationSummaryContact | null> {
+    const response = await fetch(
+      `${this.baseUrl}/internal/applications/${encodeURIComponent(applicationId)}/summary`,
+      {
+        method: 'GET',
+        headers: { 'x-admin-secret': this.adminSecret },
+      },
+    );
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new UpstreamUnavailableError(
+        `application-service /internal/applications/${applicationId}/summary returned HTTP ${response.status}`,
+      );
+    }
+    return (await response.json()) as ApplicationSummaryContact;
+  }
+
+  public async dispatchNotification(input: {
+    channel: 'SMS' | 'WHATSAPP';
+    idempotencyKey: string;
+    recipient: string;
+    candidateId?: string;
+    applicationId?: string;
+    eventType: string;
+    messageBody: string;
+  }): Promise<{ delivered: boolean; duplicateSkipped?: boolean }> {
+    const response = await fetch(`${this.baseUrl}/simulators/notifications/dispatch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-secret': this.adminSecret,
+      },
+      body: JSON.stringify(input),
+    });
+    const body = (await response.json().catch(() => ({}))) as {
+      delivered?: boolean;
+      duplicateSkipped?: boolean;
+    };
+    return {
+      delivered: Boolean(body.delivered),
+      duplicateSkipped: Boolean(body.duplicateSkipped),
+    };
   }
 }

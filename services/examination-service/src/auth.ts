@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { UnauthorizedError } from './errors.js';
+import { ForbiddenError, UnauthorizedError } from './errors.js';
 
 export interface CandidatePrincipal {
   userId: string;
@@ -34,12 +34,24 @@ export function verifyAdminSecret(
 
 export function requireAdminSecret(expectedSecret: string) {
   return (req: Request, _res: Response, next: NextFunction): void => {
-    if (!verifyAdminSecret(req.header('x-admin-secret'), expectedSecret)) {
-      next(new UnauthorizedError('Valid x-admin-secret header is required'));
+    const adminHeader = req.header('x-admin-secret');
+    if (adminHeader !== undefined) {
+      if (!verifyAdminSecret(adminHeader, expectedSecret)) {
+        next(new UnauthorizedError('Valid x-admin-secret header is required'));
+        return;
+      }
+      req.isAdmin = true;
+      next();
       return;
     }
-    req.isAdmin = true;
-    next();
+
+    const auth = req.header('authorization');
+    if (auth && (auth.startsWith('Bearer ') || /^Hub\s+/i.test(auth.trim()))) {
+      next(new ForbiddenError('Candidate or scanning hub credentials cannot perform admin operations'));
+      return;
+    }
+
+    next(new UnauthorizedError('Valid x-admin-secret header is required'));
   };
 }
 

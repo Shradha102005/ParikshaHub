@@ -123,6 +123,7 @@ describe('Block 2: Examination Centre Management & Deterministic Allocation / Sc
         applicationEndDate: new Date(now.getTime() + 86_400_000 * 30),
         examinationFee: 500,
         status: RecruitmentStatus.OPEN,
+        isTestData: true,
       },
     });
     createdRecruitmentIds.push(rec.id);
@@ -249,6 +250,7 @@ describe('Block 2: Examination Centre Management & Deterministic Allocation / Sc
           accessibleWashroom: input.wheelchairAccess ?? false,
         },
         isActive: input.isActive ?? true,
+        isTestData: true,
       });
     expect(res.status).toBe(201);
     createdCentreIds.push(res.body.centre.id as string);
@@ -382,11 +384,15 @@ describe('Block 2: Examination Centre Management & Deterministic Allocation / Sc
       });
     expect(dupCode.status).toBe(409);
 
-    const listHyd = await request(examService).get(`/centres?districtId=${hydDistrictId}`);
+    const listHyd = await request(examService)
+      .get(`/centres?districtId=${hydDistrictId}&includeTest=true`)
+      .set('x-admin-secret', ADMIN_SECRET);
     expect(listHyd.status).toBe(200);
     expect(listHyd.body.centres.some((c: { id: string }) => c.id === created.id)).toBe(true);
 
-    const detail = await request(examService).get(`/centres/${created.id}`);
+    const detail = await request(examService)
+      .get(`/centres/${created.id}?includeTest=true`)
+      .set('x-admin-secret', ADMIN_SECRET);
     expect(detail.status).toBe(200);
     expect(detail.body.centre.availableCapacity).toBe(25);
 
@@ -548,7 +554,9 @@ describe('Block 2: Examination Centre Management & Deterministic Allocation / Sc
     expect(dbRows).toHaveLength(4);
 
     // Centre capacity shrinkage below allocated count (1 -> reject 0, wait minimum >0; let's verify centre availability = 0)
-    const hydStatus = await request(examService).get(`/centres/${hydCentre.id}?examId=${examId}`);
+    const hydStatus = await request(examService)
+      .get(`/centres/${hydCentre.id}?examId=${examId}&includeTest=true`)
+      .set('x-admin-secret', ADMIN_SECRET);
     expect(hydStatus.body.centre.allocatedSeats).toBe(1);
     expect(hydStatus.body.centre.availableCapacity).toBe(0);
 
@@ -671,9 +679,12 @@ describe('Block 2: Examination Centre Management & Deterministic Allocation / Sc
     const allInExam = await examPrisma.candidateAllocation.findMany({ where: { examId } });
     expect(allInExam).toHaveLength(3);
 
-    // Deactivate KRM test centre
-    const krmCentres = await request(examService).get(`/centres?districtId=${krmDistrictId}`);
+    // Deactivate KRM test centres created by this suite only
+    const krmCentres = await request(examService)
+      .get(`/centres?districtId=${krmDistrictId}&includeTest=true`)
+      .set('x-admin-secret', ADMIN_SECRET);
     for (const c of krmCentres.body.centres as Array<{ id: string }>) {
+      if (!createdCentreIds.includes(c.id)) continue;
       await request(examService)
         .patch(`/centres/${c.id}`)
         .set('x-admin-secret', ADMIN_SECRET)

@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   api,
+  evalApi,
   examApi,
   type AdmitCardCandidateStatus,
   type AllocationStatus,
   type ApplicationRecord,
   type CandidateAdmitCardResponse,
   type CandidateAllocationRecord,
+  type CandidateEvaluationResultResponse,
   type PaymentRecord,
   type PaymentStatus,
   type Recruitment,
@@ -63,6 +65,7 @@ export function DashboardPage() {
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [allocations, setAllocations] = useState<CandidateAllocationRecord[]>([]);
   const [admitCards, setAdmitCards] = useState<CandidateAdmitCardResponse[]>([]);
+  const [evalResults, setEvalResults] = useState<CandidateEvaluationResultResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -70,12 +73,13 @@ export function DashboardPage() {
     let active = true;
     const load = async () => {
       try {
-        const [appsRes, recRes, payRes, allocRes, admitCardRes] = await Promise.all([
+        const [appsRes, recRes, payRes, allocRes, admitCardRes, evalRes] = await Promise.all([
           api.listApplications(),
           api.listRecruitments(),
           api.listPayments(),
           examApi.listMyAllocations().catch(() => ({ allocations: [] })),
           examApi.listMyAdmitCards().catch(() => ({ admitCards: [] })),
+          evalApi.listMyResults().catch(() => ({ results: [] })),
         ]);
         if (!active) return;
         setApplications(appsRes.applications);
@@ -83,6 +87,7 @@ export function DashboardPage() {
         setPayments(payRes.payments);
         setAllocations(allocRes.allocations);
         setAdmitCards(admitCardRes.admitCards);
+        setEvalResults(evalRes.results);
       } catch (err) {
         if (active) setError(err);
       } finally {
@@ -112,6 +117,11 @@ export function DashboardPage() {
   const admitCardByApp = new Map<string, CandidateAdmitCardResponse>();
   for (const ac of admitCards) {
     admitCardByApp.set(ac.applicationId, ac);
+  }
+
+  const evalByApp = new Map<string, CandidateEvaluationResultResponse>();
+  for (const er of evalResults) {
+    evalByApp.set(er.applicationId, er);
   }
 
   return (
@@ -154,6 +164,7 @@ export function DashboardPage() {
               const payment = latestPaymentByApp.get(app.id);
               const allocation = allocationByApp.get(app.id);
               const admitCardState = admitCardByApp.get(app.id);
+              const evalState = evalByApp.get(app.id);
               const effectiveAllocStatus: AllocationStatus | null =
                 app.status === 'SUBMITTED' ? (allocation?.status ?? 'PENDING') : null;
               const effectiveAdmitCardStatus: AdmitCardCandidateStatus | null =
@@ -195,6 +206,17 @@ export function DashboardPage() {
                           ADMIT CARD: {effectiveAdmitCardStatus}
                         </span>
                       )}
+                      {evalState && (
+                        <span
+                          className={`badge ${
+                            evalState.published ? 'badge-paid' : 'badge-pending'
+                          }`}
+                        >
+                          {evalState.published && evalState.result
+                            ? `RESULT: ${evalState.result.normalisedMarks} (${evalState.result.marksChanged ? 'REVISED' : `v${evalState.resultVersion}`})`
+                            : `EVALUATION: ${evalState.processingStatus}`}
+                        </span>
+                      )}
                     </div>
                   </div>
                   {app.referenceNumber && (
@@ -214,9 +236,17 @@ export function DashboardPage() {
                       Admit Card: <code>{admitCardState.admitCard.admitCardNumber}</code>
                     </div>
                   )}
+                  {evalState?.published && evalState.result && (
+                    <div className="muted" style={{ fontSize: '0.9rem', marginTop: '0.25rem' }}>
+                      Marks: Raw <strong>{evalState.result.rawMarks}</strong> / Normalised{' '}
+                      <strong>{evalState.result.normalisedMarks}</strong> (Key v
+                      {evalState.result.answerKeyVersion})
+                      {evalState.result.marksChanged ? ' — Revised after answer key update' : ''}
+                    </div>
+                  )}
                   <div className="btn-row" style={{ marginTop: '0.6rem' }}>
                     <Link to={`/applications/${app.id}`} className="btn btn-secondary">
-                      View Details, Payment & Admit Card
+                      View Details, Admit Card & Result
                     </Link>
                     {app.status === 'DRAFT' && (
                       <Link to={`/applications/${app.id}/edit`} className="btn">

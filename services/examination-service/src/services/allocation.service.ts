@@ -101,6 +101,7 @@ export interface AllocationRunResult {
   reallocatedCount: number;
   pendingCountRemaining: number;
   assignments: CandidateAllocationDto[];
+  reallocatedApplicationIds?: string[];
 }
 
 export interface PlanningCandidate {
@@ -581,6 +582,7 @@ export class AllocationService {
       examDate?: string | null;
       shift?: string | null;
       requirePaymentSettlement?: boolean;
+      applicationDeadline?: string | null;
     },
   ) {
     const existingAllocations = await this.prisma.candidateAllocation.count({
@@ -610,24 +612,43 @@ export class AllocationService {
 
     let requirePaymentSettlement =
       input.requirePaymentSettlement ?? this.defaultRequirePaymentSettlement;
+    let applicationDeadline: Date | null = null;
 
-    if (input.requirePaymentSettlement !== undefined) {
+    if (
+      input.requirePaymentSettlement !== undefined ||
+      input.applicationDeadline !== undefined
+    ) {
+      const parsedDeadline =
+        input.applicationDeadline !== undefined
+          ? input.applicationDeadline
+            ? new Date(input.applicationDeadline)
+            : null
+          : undefined;
       const updatedState = await this.prisma.examinationAllocationState.upsert({
         where: { examId },
-        update: { requirePaymentSettlement: input.requirePaymentSettlement },
+        update: {
+          ...(input.requirePaymentSettlement !== undefined
+            ? { requirePaymentSettlement: input.requirePaymentSettlement }
+            : {}),
+          ...(parsedDeadline !== undefined ? { applicationDeadline: parsedDeadline } : {}),
+        },
         create: {
           examId,
           lifecycleStatus: ExaminationLifecycleStatus.NOT_STARTED,
-          requirePaymentSettlement: input.requirePaymentSettlement,
+          requirePaymentSettlement:
+            input.requirePaymentSettlement ?? this.defaultRequirePaymentSettlement,
+          applicationDeadline: parsedDeadline ?? null,
         },
       });
       requirePaymentSettlement = updatedState.requirePaymentSettlement;
+      applicationDeadline = updatedState.applicationDeadline;
     } else {
       const state = await this.prisma.examinationAllocationState.findUnique({
         where: { examId },
       });
       if (state) {
         requirePaymentSettlement = state.requirePaymentSettlement;
+        applicationDeadline = state.applicationDeadline;
       }
     }
 
@@ -638,6 +659,7 @@ export class AllocationService {
       sessionKey: saved.sessionKey,
       configured: Boolean(saved.examDate || saved.shift),
       requirePaymentSettlement,
+      applicationDeadline: applicationDeadline ? applicationDeadline.toISOString() : null,
     };
   }
 
@@ -713,6 +735,8 @@ export class AllocationService {
     options: {
       syncFromApplicationService?: boolean;
       requirePaymentSettlement?: boolean;
+      examDate?: string;
+      shift?: string;
       beforeCommitHook?: () => Promise<void> | void;
     } = {},
   ): Promise<AllocationRunResult> {
@@ -773,9 +797,9 @@ export class AllocationService {
           }
 
           const schedule = await tx.examinationSchedule.findUnique({ where: { examId } });
-          const examDate = schedule?.examDate ?? null;
-          const shift = schedule?.shift ?? null;
-          const sessionKey = schedule?.sessionKey ?? 'DEFAULT';
+          const examDate = options.examDate ?? schedule?.examDate ?? null;
+          const shift = options.shift ?? schedule?.shift ?? null;
+          const sessionKey = buildSessionKey(examDate, shift);
           const requirePaymentSettlement =
             options.requirePaymentSettlement ?? state.requirePaymentSettlement;
 
@@ -1513,6 +1537,7 @@ export class AllocationService {
           });
 
           let reallocatedCount = 0;
+          const reallocatedApplicationIds: string[] = [];
 
           for (const alloc of affectedAllocations) {
             const decision = plan.get(alloc.applicationId);
@@ -1520,6 +1545,7 @@ export class AllocationService {
 
             if (decision.status === 'ALLOCATED') {
               reallocatedCount += 1;
+              reallocatedApplicationIds.push(alloc.applicationId);
               await tx.candidateAllocation.update({
                 where: { id: alloc.id },
                 data: {
@@ -1671,6 +1697,7 @@ export class AllocationService {
             examId,
             batchId: batch.id,
             batchType: AllocationBatchType.REALLOCATION,
+            reallocatedApplicationIds,
             lifecycleStatus: nextLifecycleStatus,
             idempotentReplay: false,
             sessionKey,
@@ -2017,5 +2044,55 @@ export class AllocationService {
       lifecycleStatus: state?.lifecycleStatus,
       requirePaymentSettlement: state?.requirePaymentSettlement,
     });
+  }
+
+  public async lookupCandidateForEvaluation(params: {
+    applicationId?: string;
+    referenceNumber?: string;
+    examId?: string;
+  }) {
+    if (!params.applicationId && !params.referenceNumber) {
+      throw new BadRequestError('Provide applicationId or referenceNumber');
+    }
+
+    const app = await this.prisma.submittedApplication.findFirst({
+      where: {
+        ...(params.applicationId ? { applicationId: params.applicationId } : {}),
+        ...(params.referenceNumber ? { referenceNumber: params.referenceNumber } : {}),
+        ...(params.examId ? { examId: params.examId } : {}),
+      },
+      include: {
+        allocation: {
+          include: {
+            centre: true,
+          },
+        },
+      },
+    });
+
+    if (!app) {
+      return { found: false as const };
+    }
+
+    const schedule = await this.prisma.examinationSchedule.findUnique({
+      where: { examId: app.examId },
+    });
+
+    return {
+      found: true as const,
+      applicationId: app.applicationId,
+      candidateId: app.candidateId,
+      userId: app.userId,
+      examId: app.examId,
+      referenceNumber: app.referenceNumber,
+      isTestData: app.isTestData,
+      allocationStatus: app.allocation?.status ?? 'PENDING',
+      centreId: app.allocation?.centreId ?? null,
+      centreCode: app.allocation?.centre?.centreCode ?? null,
+      centreName: app.allocation?.centre?.centreName ?? null,
+      examDate: app.allocation?.examDate ?? schedule?.examDate ?? null,
+      shift: app.allocation?.shift ?? schedule?.shift ?? null,
+      sessionKey: app.allocation?.sessionKey ?? schedule?.sessionKey ?? 'DEFAULT',
+    };
   }
 }

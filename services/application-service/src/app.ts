@@ -21,7 +21,9 @@ import { createInternalApplicationsRouter } from './routes/internal-applications
 import { createLocationsRouter } from './routes/locations.routes.js';
 import { createPaymentRouter } from './routes/payment.routes.js';
 import { createRecruitmentRouter } from './routes/recruitment.routes.js';
+import { createNotificationSimulatorRouter } from './routes/notification-simulator.routes.js';
 import { createSimulatorRouter } from './routes/simulator.routes.js';
+import { NotificationSimulatorService } from './services/notification-simulator.js';
 import type { RazorpayGateway } from './payments/razorpay.js';
 import { PaymentGatewaySimulator } from './payments/simulator.js';
 import { PaymentService } from './payments/service.js';
@@ -155,7 +157,10 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
 
   if (deps.prisma) {
     app.use('/locations', createLocationsRouter({ prisma: deps.prisma }));
-    app.use('/recruitments', createRecruitmentRouter({ prisma: deps.prisma }));
+    app.use(
+      '/recruitments',
+      createRecruitmentRouter({ prisma: deps.prisma, jwtSecret: deps.jwtSecret }),
+    );
 
     if (deps.jwtSecret) {
       app.use(
@@ -189,6 +194,8 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
             prisma: deps.prisma,
             jwtSecret: deps.jwtSecret,
             storage: deps.storage,
+            adminSecret: deps.paymentAdminSecret ?? 'dev-payment-admin-secret',
+            onOutboxCreated: deps.onApplicationSubmitted,
           }),
         );
       }
@@ -198,6 +205,19 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
       const adminSecret =
         deps.paymentAdminSecret ?? 'dev-payment-admin-secret';
       const examinationFeePaise = deps.examinationFeePaise ?? 50000;
+
+      const notificationService = new NotificationSimulatorService({
+        prisma: deps.prisma,
+        logger: deps.logger,
+      });
+
+      app.use(
+        '/simulators/notifications',
+        createNotificationSimulatorRouter({
+          notificationService,
+          adminSecret,
+        }),
+      );
 
       let simulator!: PaymentGatewaySimulator;
       const paymentService = new PaymentService({
@@ -210,6 +230,26 @@ export function createApplicationApp(deps: ApplicationAppDependencies): Express 
         querySimulatorStatus: (paymentId) => simulator.queryStatus(paymentId),
         hasSimulatorOverride: (paymentId) => simulator.hasExplicitEntry(paymentId),
         onOutboxCreated: deps.onApplicationSubmitted,
+        onPaymentSettled: async (payment) => {
+          const candidate = await deps.prisma!.candidateProfile.findUnique({
+            where: { id: payment.candidateId },
+            select: {
+              user: { select: { email: true, mobile: true } },
+            },
+          });
+          await notificationService.dispatchNotification({
+            channel: 'SMS',
+            idempotencyKey: `payment-settled:${payment.id}:${payment.status}`,
+            recipient: candidate?.user.mobile || candidate?.user.email || payment.candidateId,
+            candidateId: payment.candidateId,
+            applicationId: payment.applicationId,
+            eventType: payment.status === 'WAIVED' ? 'PAYMENT_WAIVED' : 'PAYMENT_SUCCEEDED',
+            messageBody:
+              payment.status === 'WAIVED'
+                ? `Fee waiver approved for application ${payment.applicationId}.`
+                : `Exam payment of INR ${(payment.amount / 100).toFixed(2)} confirmed for application ${payment.applicationId}.`,
+          });
+        },
       });
 
       simulator = new PaymentGatewaySimulator({

@@ -9,6 +9,7 @@ import {
   type DistrictOption,
   type ExaminationCentreSummary,
   type ExaminationLifecycleStatus,
+  type JobPostDto,
   type Recruitment,
 } from '../api/client.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
@@ -26,6 +27,16 @@ export function AdminAdmitCardsPage() {
   const [newRecTitle, setNewRecTitle] = useState('');
   const [newRecVacancies, setNewRecVacancies] = useState(100);
   const [newRecFee, setNewRecFee] = useState(500);
+  const [newRecClosingDate, setNewRecClosingDate] = useState('2026-12-31T23:59:59Z');
+
+  // Job Posts for selected recruitment
+  const [jobPosts, setJobPosts] = useState<JobPostDto[]>([]);
+  const [newPostCode, setNewPostCode] = useState('');
+  const [newPostName, setNewPostName] = useState('');
+  const [newPostDept, setNewPostDept] = useState('Telangana Revenue Department');
+  const [newPostVacancies, setNewPostVacancies] = useState(50);
+  const [newPostMinAge, setNewPostMinAge] = useState(18);
+  const [newPostMaxAge, setNewPostMaxAge] = useState(44);
 
   // Schedule & centre setup
   const [districts, setDistricts] = useState<DistrictOption[]>([]);
@@ -38,6 +49,34 @@ export function AdminAdmitCardsPage() {
   const [newCentreDistrictId, setNewCentreDistrictId] = useState('');
   const [newCentreAddress, setNewCentreAddress] = useState('');
   const [newCentreCapacity, setNewCentreCapacity] = useState(50);
+  const [newCentreScribeSupport, setNewCentreScribeSupport] = useState(true);
+
+  // Auto-allocation scheduler & notification simulator
+  const [schedulerNowInput, setSchedulerNowInput] = useState('');
+  const [schedulerStates, setSchedulerStates] = useState<
+    Array<{
+      examId: string;
+      lifecycleStatus: string;
+      applicationDeadline: string | null;
+      autoAllocationScheduledAt: string | null;
+    }>
+  >([]);
+  const [notifConfig, setNotifConfig] = useState<{
+    failNextSmsCount: number;
+    failNextWhatsappCount: number;
+  } | null>(null);
+  const [notifLogs, setNotifLogs] = useState<
+    Array<{
+      id: string;
+      channel: string;
+      recipient: string;
+      eventType: string;
+      status: string;
+      attempts: number;
+      lastError: string | null;
+      createdAt: string;
+    }>
+  >([]);
 
   // Allocation + admit card state
   const [allocationSummary, setAllocationSummary] = useState<{
@@ -82,12 +121,18 @@ export function AdminAdmitCardsPage() {
     setError(null);
     setBusy(true);
     try {
-      const [recRes, centreRes] = await Promise.all([
+      const [recRes, centreRes, schedRes, notifCfgRes, notifLogsRes] = await Promise.all([
         api.adminListRecruitments(secret, false),
         examApi.adminListCentres(secret),
+        examApi.adminGetSchedulerStatus(secret),
+        api.adminGetNotificationConfig(secret),
+        api.adminListNotificationLogs(secret),
       ]);
       setAdminRecruitments(recRes.recruitments);
       setCentres(centreRes.centres);
+      setSchedulerStates(schedRes.states);
+      setNotifConfig(notifCfgRes.config);
+      setNotifLogs(notifLogsRes.logs);
 
       const resolvedExamId =
         targetExamId && recRes.recruitments.some((r) => r.id === targetExamId)
@@ -99,11 +144,13 @@ export function AdminAdmitCardsPage() {
       }
 
       if (resolvedExamId) {
-        const [summaryRes, batchesRes, failuresRes] = await Promise.all([
+        const [summaryRes, batchesRes, failuresRes, postsRes] = await Promise.all([
           examApi.adminGetAllocationSummary(resolvedExamId, secret),
           examApi.adminListAdmitCardBatches(resolvedExamId, secret),
           examApi.adminListFailures(resolvedExamId, secret),
+          api.adminListRecruitmentPosts(resolvedExamId, secret),
         ]);
+        setJobPosts(postsRes.posts);
         setAllocationSummary({
           lifecycleStatus: summaryRes.lifecycleStatus,
           totalEligible: summaryRes.totalEligible,
@@ -144,6 +191,7 @@ export function AdminAdmitCardsPage() {
           title: newRecTitle.trim(),
           totalVacancies: Number(newRecVacancies) || 100,
           examinationFee: Number(newRecFee) || 0,
+          applicationEndDate: newRecClosingDate.trim() || undefined,
           status: 'OPEN',
         },
         secret,
@@ -213,7 +261,7 @@ export function AdminAdmitCardsPage() {
           accessibilityFacilities: {
             wheelchairAccess: true,
             groundFloorAvailable: true,
-            scribeRoomSupport: true,
+            scribeRoomSupport: newCentreScribeSupport,
             accessibleWashroom: true,
           },
         },
@@ -224,6 +272,58 @@ export function AdminAdmitCardsPage() {
       setNewCentreAddress('');
       setShowCreateCentre(false);
       setStatusMessage(`Added centre ${res.centre.centreCode} (${res.centre.centreName}).`);
+      await loadOperatorOverview();
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  };
+
+  const handleCreateJobPost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const secret = adminSecret.trim();
+    if (!secret || !selectedExamId || !newPostCode.trim() || !newPostName.trim()) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await api.adminCreateRecruitmentPost(
+        selectedExamId,
+        {
+          postCode: newPostCode.trim().toUpperCase(),
+          postName: newPostName.trim(),
+          departmentName: newPostDept.trim() || 'General',
+          vacancies: Number(newPostVacancies) || 1,
+          minAge: Number(newPostMinAge) || 18,
+          maxAge: Number(newPostMaxAge) || 44,
+        },
+        secret,
+      );
+      setNewPostCode('');
+      setNewPostName('');
+      setStatusMessage(`Added job post ${res.post.postCode} (${res.post.postName}).`);
+      await loadOperatorOverview();
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  };
+
+  const handleSchedulerTick = async () => {
+    const secret = adminSecret.trim();
+    if (!secret) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await examApi.adminTickAllocationScheduler(
+        {
+          ...(schedulerNowInput.trim() ? { currentTime: schedulerNowInput.trim() } : {}),
+          ...(selectedExamId ? { examId: selectedExamId } : {}),
+        },
+        secret,
+      );
+      setStatusMessage(
+        `Scheduler checked ${res.checkedCount} exam(s), triggered ${res.triggeredExamIds.length} automatic allocation run(s).`,
+      );
       await loadOperatorOverview();
     } catch (err) {
       setError(err);
@@ -347,6 +447,9 @@ export function AdminAdmitCardsPage() {
           >
             {showCreateRec ? 'Cancel New Recruitment' : 'New Genuine Recruitment'}
           </button>
+          <a href="/admin/evaluation" className="btn btn-secondary">
+            Scanning, Answer Keys & Results Console
+          </a>
         </div>
       </div>
 
@@ -382,6 +485,15 @@ export function AdminAdmitCardsPage() {
                 min={0}
                 value={newRecFee}
                 onChange={(e) => setNewRecFee(Number(e.target.value))}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="new-rec-close">Application Closing Date (ISO UTC)</label>
+              <input
+                id="new-rec-close"
+                value={newRecClosingDate}
+                onChange={(e) => setNewRecClosingDate(e.target.value)}
+                placeholder="2026-12-31T23:59:59Z"
               />
             </div>
             <button type="submit" className="btn" disabled={busy || !adminSecret.trim()}>
@@ -548,6 +660,18 @@ export function AdminAdmitCardsPage() {
                   onChange={(e) => setNewCentreCapacity(Number(e.target.value))}
                 />
               </div>
+              <div
+                className="field"
+                style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+              >
+                <input
+                  id="centre-scribe"
+                  type="checkbox"
+                  checked={newCentreScribeSupport}
+                  onChange={(e) => setNewCentreScribeSupport(e.target.checked)}
+                />
+                <label htmlFor="centre-scribe">Scribe Room & PwBD Accessibility Support</label>
+              </div>
               <button type="submit" className="btn" disabled={busy}>
                 Save Examination Centre
               </button>
@@ -555,14 +679,72 @@ export function AdminAdmitCardsPage() {
           )}
 
           {centres.length > 0 && (
-            <p className="muted" style={{ marginBottom: '0.75rem' }}>
-              Active genuine centres registered:{' '}
-              <strong>{centres.filter((c) => c.isActive).length}</strong> (total capacity{' '}
-              {centres
-                .filter((c) => c.isActive)
-                .reduce((sum, c) => sum + c.totalSeatCapacity, 0)}{' '}
-              seats)
-            </p>
+            <div style={{ marginBottom: '1rem' }}>
+              <p className="muted" style={{ marginBottom: '0.5rem' }}>
+                Active examination centres registered:{' '}
+                <strong>{centres.filter((c) => c.isActive).length}</strong> (simulated:{' '}
+                <strong>{centres.filter((c) => c.isActive && c.isSimulation).length}</strong>,
+                total capacity{' '}
+                {centres
+                  .filter((c) => c.isActive)
+                  .reduce((sum, c) => sum + c.totalSeatCapacity, 0)}{' '}
+                seats)
+              </p>
+              <table className="kv-table" style={{ marginBottom: '0.75rem' }}>
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>Centre & District</th>
+                    <th>Capacity (Avail / Total)</th>
+                    <th>Accessibility</th>
+                    <th>Sessions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {centres.map((c) => {
+                    const acc = c.accessibilityFacilities;
+                    const accTags = [
+                      acc.wheelchairAccess ? 'Wheelchair' : null,
+                      acc.groundFloorAvailable ? 'Ground Floor' : null,
+                      acc.scribeRoomSupport ? 'Scribe' : null,
+                    ]
+                      .filter(Boolean)
+                      .join(', ');
+                    return (
+                      <tr key={c.id}>
+                        <td>
+                          <code>{c.centreCode}</code>
+                          {c.isSimulation && (
+                            <span
+                              className="badge badge-pending"
+                              style={{ marginLeft: '0.35rem', fontSize: '0.7rem' }}
+                            >
+                              SIMULATION
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <strong>{c.centreName}</strong>
+                          <div className="muted" style={{ fontSize: '0.82rem' }}>
+                            {c.districtName ?? c.districtId} — {c.fullAddress}
+                          </div>
+                        </td>
+                        <td>
+                          {c.availableCapacity} / {c.totalSeatCapacity}
+                          {!c.isActive && ' (Inactive)'}
+                        </td>
+                        <td>{accTags || 'Standard'}</td>
+                        <td>
+                          {c.availableSessions && c.availableSessions.length > 0
+                            ? c.availableSessions.map((s) => `${s.examDate} (${s.shift})`).join('; ')
+                            : 'Exam default'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
 
           {allocationSummary && (
@@ -615,6 +797,175 @@ export function AdminAdmitCardsPage() {
               Trigger Admit Card Generation
             </button>
           </div>
+        </div>
+      )}
+
+      {selectedExamId && adminRecruitments && (
+        <div className="card">
+          <h2>Job Posts for Selected Recruitment ({jobPosts.length})</h2>
+          {jobPosts.length > 0 && (
+            <table className="kv-table" style={{ marginBottom: '1rem' }}>
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Post Name</th>
+                  <th>Department</th>
+                  <th>Vacancies</th>
+                  <th>Age Band</th>
+                </tr>
+              </thead>
+              <tbody>
+                {jobPosts.map((p) => (
+                  <tr key={p.id}>
+                    <td>
+                      <code>{p.postCode}</code>
+                    </td>
+                    <td>{p.postName}</td>
+                    <td>{p.departmentName}</td>
+                    <td>{p.vacancies}</td>
+                    <td>
+                      {p.minAge}–{p.maxAge}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <form onSubmit={(e) => void handleCreateJobPost(e)}>
+            <div className="btn-row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
+              <input
+                placeholder="Post Code (e.g. POST-ASO)"
+                value={newPostCode}
+                onChange={(e) => setNewPostCode(e.target.value)}
+                required
+              />
+              <input
+                placeholder="Post Name"
+                value={newPostName}
+                onChange={(e) => setNewPostName(e.target.value)}
+                required
+              />
+              <input
+                placeholder="Department"
+                value={newPostDept}
+                onChange={(e) => setNewPostDept(e.target.value)}
+              />
+              <input
+                type="number"
+                min={1}
+                placeholder="Vacancies"
+                value={newPostVacancies}
+                onChange={(e) => setNewPostVacancies(Number(e.target.value))}
+              />
+              <input
+                type="number"
+                min={14}
+                placeholder="Min Age"
+                value={newPostMinAge}
+                onChange={(e) => setNewPostMinAge(Number(e.target.value))}
+              />
+              <input
+                type="number"
+                min={18}
+                placeholder="Max Age"
+                value={newPostMaxAge}
+                onChange={(e) => setNewPostMaxAge(Number(e.target.value))}
+              />
+              <button type="submit" className="btn btn-secondary" disabled={busy}>
+                Add Job Post
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {adminRecruitments && (
+        <div className="card">
+          <h2>Auto-Allocation Deadline Scheduler & Notification Simulator</h2>
+          <div className="field">
+            <label htmlFor="sched-time">Optional Scheduler Override Timestamp (ISO UTC)</label>
+            <input
+              id="sched-time"
+              value={schedulerNowInput}
+              onChange={(e) => setSchedulerNowInput(e.target.value)}
+              placeholder="Leave blank for current UTC time"
+            />
+          </div>
+          <div className="btn-row" style={{ marginBottom: '1rem' }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={() => void handleSchedulerTick()}
+            >
+              Run Auto-Allocation Tick
+            </button>
+            {notifConfig && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    void api
+                      .adminUpdateNotificationConfig({ failNextSmsCount: 1 }, adminSecret.trim())
+                      .then(() => loadOperatorOverview())
+                      .catch(setError)
+                  }
+                >
+                  Inject 1 SMS 503 Failure (Fail Count: {notifConfig.failNextSmsCount})
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    void api
+                      .adminRetryNotifications(adminSecret.trim())
+                      .then((res) => {
+                        setStatusMessage(
+                          `Retried ${res.retriedCount} notification(s); delivered ${res.deliveredCount}.`,
+                        );
+                        return loadOperatorOverview();
+                      })
+                      .catch(setError)
+                  }
+                >
+                  Retry Failed Notifications
+                </button>
+              </>
+            )}
+          </div>
+          {schedulerStates.length > 0 && (
+            <p className="muted">
+              Tracked deadline states: {schedulerStates.length} (scheduled:{' '}
+              {schedulerStates.filter((s) => Boolean(s.autoAllocationScheduledAt)).length})
+            </p>
+          )}
+          {notifLogs.length > 0 && (
+            <table className="kv-table">
+              <thead>
+                <tr>
+                  <th>Channel</th>
+                  <th>Event</th>
+                  <th>Recipient</th>
+                  <th>Status</th>
+                  <th>Attempts</th>
+                </tr>
+              </thead>
+              <tbody>
+                {notifLogs.slice(0, 8).map((log) => (
+                  <tr key={log.id}>
+                    <td>{log.channel}</td>
+                    <td>{log.eventType}</td>
+                    <td>{log.recipient}</td>
+                    <td>{log.status}</td>
+                    <td>{log.attempts}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       )}
 

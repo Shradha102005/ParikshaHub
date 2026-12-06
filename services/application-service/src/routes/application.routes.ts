@@ -23,6 +23,7 @@ import {
   NotFoundError,
   isPrismaUniqueViolation,
 } from '../errors.js';
+import { validateAndResolveSelectedJobPosts } from '../services/job-posts.js';
 import {
   createApplicationSchema,
   parseUuid,
@@ -42,6 +43,12 @@ const applicationInclude = {
   recruitment: true,
   districtPreferences: {
     orderBy: { preferenceRank: 'asc' as const },
+  },
+  selectedJobPosts: {
+    orderBy: { preferenceOrder: 'asc' as const },
+    include: {
+      jobPost: true,
+    },
   },
   documents: {
     orderBy: { uploadedAt: 'asc' as const },
@@ -155,6 +162,15 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
         throw new ConflictError('An application already exists for this recruitment');
       }
 
+      const resolvedPosts = input.selectedPostIds
+        ? await validateAndResolveSelectedJobPosts(
+            deps.prisma,
+            recruitment.id,
+            profile,
+            input.selectedPostIds,
+          )
+        : [];
+
       const application = await deps.prisma
         .$transaction(async (tx) => {
           return tx.application.create({
@@ -171,6 +187,15 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
                         districtId: pref.districtId,
                         district: pref.district,
                         preferenceRank: pref.preferenceRank,
+                      })),
+                    }
+                  : undefined,
+              selectedJobPosts:
+                resolvedPosts.length > 0
+                  ? {
+                      create: resolvedPosts.map((sp) => ({
+                        jobPostId: sp.jobPostId,
+                        preferenceOrder: sp.preferenceOrder,
                       })),
                     }
                   : undefined,
@@ -249,7 +274,14 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
       const existing = await deps.prisma.application.findUnique({
         where: { id },
         include: {
-          candidate: { select: { userId: true } },
+          candidate: {
+            select: {
+              userId: true,
+              dateOfBirth: true,
+              category: true,
+              gender: true,
+            },
+          },
         },
       });
 
@@ -263,6 +295,16 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
         throw new ConflictError('Submitted applications cannot be edited');
       }
 
+      const resolvedPosts =
+        input.selectedPostIds !== undefined
+          ? await validateAndResolveSelectedJobPosts(
+              deps.prisma,
+              existing.recruitmentId,
+              existing.candidate,
+              input.selectedPostIds,
+            )
+          : undefined;
+
       const updated = await deps.prisma.$transaction(async (tx) => {
         if (resolvedPreferences !== undefined) {
           await tx.applicationDistrictPreference.deleteMany({
@@ -275,6 +317,21 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
                 districtId: pref.districtId,
                 district: pref.district,
                 preferenceRank: pref.preferenceRank,
+              })),
+            });
+          }
+        }
+
+        if (resolvedPosts !== undefined) {
+          await tx.applicationJobPost.deleteMany({
+            where: { applicationId: id },
+          });
+          if (resolvedPosts.length > 0) {
+            await tx.applicationJobPost.createMany({
+              data: resolvedPosts.map((sp) => ({
+                applicationId: id,
+                jobPostId: sp.jobPostId,
+                preferenceOrder: sp.preferenceOrder,
               })),
             });
           }
@@ -356,6 +413,17 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
           { requireAllThree: true },
         );
 
+        // Re-validate job-post selections & eligibility strictly at final submission time
+        if (application.selectedJobPosts.length > 0) {
+          await validateAndResolveSelectedJobPosts(
+            tx,
+            application.recruitmentId,
+            application.candidate,
+            application.selectedJobPosts.map((sp) => sp.jobPostId),
+            now,
+          );
+        }
+
         const uploadedTypes = new Set(application.documents.map((doc) => doc.documentType));
         const missingDocs = REQUIRED_DOCUMENTS.filter((docType) => !uploadedTypes.has(docType));
         if (missingDocs.length > 0) {
@@ -405,6 +473,17 @@ export function createApplicationRouter(deps: ApplicationRouterDeps): Router {
                 districtName: pref.district,
                 preferenceRank: pref.preferenceRank,
               })),
+            ...(updatedApp.selectedJobPosts.length > 0
+              ? {
+                  selectedJobPosts: updatedApp.selectedJobPosts.map((sp) => ({
+                    jobPostId: sp.jobPostId,
+                    postCode: sp.jobPost.postCode,
+                    postName: sp.jobPost.postName,
+                    departmentName: sp.jobPost.departmentName,
+                    preferenceOrder: sp.preferenceOrder,
+                  })),
+                }
+              : {}),
           },
         });
 

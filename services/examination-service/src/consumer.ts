@@ -1,8 +1,12 @@
 import {
   EVENT_ROUTING_KEYS,
+  validateAllocationRunRequestedV1Payload,
   validateApplicationSubmittedV1Payload,
+  validateCandidatePhotoUpdatedV1Payload,
   validatePaymentEventV1Payload,
+  type AllocationRunRequestedV1Payload,
   type ApplicationSubmittedV1Payload,
+  type CandidatePhotoUpdatedV1Payload,
   type EventEnvelope,
   type PaymentEventV1Payload,
 } from '@parikshahub/contracts';
@@ -13,6 +17,8 @@ import type {
   ApplicationServiceClient,
   SubmittedApplicationSnapshot,
 } from './application-client.js';
+import type { AdmitCardService } from './services/admit-card.service.js';
+import type { AllocationService } from './services/allocation.service.js';
 import { isPrismaUniqueViolation } from './errors.js';
 
 const UUID_REGEX =
@@ -272,6 +278,92 @@ export async function handlePaymentEvent(
   });
 }
 
+export async function handleAllocationRunRequestedEvent(
+  envelope: EventEnvelope<AllocationRunRequestedV1Payload>,
+  context: MessageContext,
+  logger: StructuredLogger,
+  prisma?: PrismaClient,
+  allocationService?: AllocationService,
+): Promise<void> {
+  if (prisma && allocationService) {
+    const existing = await prisma.processedEvent.findUnique({
+      where: { eventId: envelope.eventId },
+      select: { eventId: true },
+    });
+    if (existing) {
+      logger.debug('Skipped duplicate AllocationRunRequested.v1 event', {
+        eventId: envelope.eventId,
+        examId: envelope.payload.examId,
+      });
+      return;
+    }
+
+    await allocationService.runAllocation(envelope.payload.examId, {
+      syncFromApplicationService: true,
+    });
+
+    try {
+      await prisma.processedEvent.create({
+        data: {
+          eventId: envelope.eventId,
+          eventType: `${envelope.eventType}.${envelope.eventVersion}`,
+        },
+      });
+    } catch (err) {
+      if (!isPrismaUniqueViolation(err)) throw err;
+    }
+  }
+
+  logger.info('Processed AllocationRunRequested.v1 event', {
+    eventId: envelope.eventId,
+    examId: envelope.payload.examId,
+    triggeredBy: envelope.payload.triggeredBy,
+    routingKey: context.routingKey,
+  });
+}
+
+export async function handleCandidatePhotoUpdatedEvent(
+  envelope: EventEnvelope<CandidatePhotoUpdatedV1Payload>,
+  context: MessageContext,
+  logger: StructuredLogger,
+  prisma?: PrismaClient,
+  admitCardService?: AdmitCardService,
+): Promise<void> {
+  if (prisma && admitCardService) {
+    const existing = await prisma.processedEvent.findUnique({
+      where: { eventId: envelope.eventId },
+      select: { eventId: true },
+    });
+    if (existing) {
+      logger.debug('Skipped duplicate CandidatePhotoUpdated.v1 event', {
+        eventId: envelope.eventId,
+        applicationId: envelope.payload.applicationId,
+      });
+      return;
+    }
+
+    await admitCardService.invalidateAndRegenerateForPhotoUpdate(envelope.payload.applicationId);
+
+    try {
+      await prisma.processedEvent.create({
+        data: {
+          eventId: envelope.eventId,
+          eventType: `${envelope.eventType}.${envelope.eventVersion}`,
+        },
+      });
+    } catch (err) {
+      if (!isPrismaUniqueViolation(err)) throw err;
+    }
+  }
+
+  logger.info('Processed CandidatePhotoUpdated.v1 event', {
+    eventId: envelope.eventId,
+    applicationId: envelope.payload.applicationId,
+    candidateId: envelope.payload.candidateId,
+    routingKey: context.routingKey,
+  });
+}
+
 export async function startApplicationSubmittedConsumer(
   rabbitClient: RabbitMQClient,
   options: { queue: string; exchange: string },
@@ -293,11 +385,24 @@ export async function startApplicationSubmittedConsumer(
 
 export async function startExaminationEventConsumers(
   rabbitClient: RabbitMQClient,
-  options: { queue: string; paymentQueue?: string; exchange: string },
+  options: {
+    queue: string;
+    paymentQueue?: string;
+    autoAllocationQueue?: string;
+    photoUpdateQueue?: string;
+    exchange: string;
+    allocationService?: AllocationService;
+    admitCardService?: AdmitCardService;
+  },
   logger: StructuredLogger,
   prisma?: PrismaClient,
   applicationClient?: ApplicationServiceClient,
-): Promise<{ applicationConsumerTag: string; paymentConsumerTag: string }> {
+): Promise<{
+  applicationConsumerTag: string;
+  paymentConsumerTag: string;
+  autoAllocationConsumerTag?: string;
+  photoUpdateConsumerTag?: string;
+}> {
   const { consumerTag: applicationConsumerTag } = await startApplicationSubmittedConsumer(
     rabbitClient,
     { queue: options.queue, exchange: options.exchange },
@@ -323,5 +428,52 @@ export async function startExaminationEventConsumers(
         handlePaymentEvent(envelope, context, logger, prisma, applicationClient),
     );
 
-  return { applicationConsumerTag, paymentConsumerTag };
+  let autoAllocationConsumerTag: string | undefined;
+  if (options.allocationService) {
+    const autoAlloc = await rabbitClient.consume<AllocationRunRequestedV1Payload>(
+      {
+        queue: options.autoAllocationQueue ?? 'examination-service.auto-allocation',
+        exchange: options.exchange,
+        routingKeys: [EVENT_ROUTING_KEYS.ALLOCATION_RUN_REQUESTED_V1],
+        validatePayload: validateAllocationRunRequestedV1Payload,
+      },
+      (envelope, context) =>
+        handleAllocationRunRequestedEvent(
+          envelope,
+          context,
+          logger,
+          prisma,
+          options.allocationService,
+        ),
+    );
+    autoAllocationConsumerTag = autoAlloc.consumerTag;
+  }
+
+  let photoUpdateConsumerTag: string | undefined;
+  if (options.admitCardService) {
+    const photoConsumer = await rabbitClient.consume<CandidatePhotoUpdatedV1Payload>(
+      {
+        queue: options.photoUpdateQueue ?? 'examination-service.photo-updates',
+        exchange: options.exchange,
+        routingKeys: [EVENT_ROUTING_KEYS.CANDIDATE_PHOTO_UPDATED_V1],
+        validatePayload: validateCandidatePhotoUpdatedV1Payload,
+      },
+      (envelope, context) =>
+        handleCandidatePhotoUpdatedEvent(
+          envelope,
+          context,
+          logger,
+          prisma,
+          options.admitCardService,
+        ),
+    );
+    photoUpdateConsumerTag = photoConsumer.consumerTag;
+  }
+
+  return {
+    applicationConsumerTag,
+    paymentConsumerTag,
+    ...(autoAllocationConsumerTag ? { autoAllocationConsumerTag } : {}),
+    ...(photoUpdateConsumerTag ? { photoUpdateConsumerTag } : {}),
+  };
 }

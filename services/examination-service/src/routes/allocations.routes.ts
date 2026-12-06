@@ -6,17 +6,24 @@ import {
   requireCandidateOrAdmin,
 } from '../auth.js';
 import { BadRequestError } from '../errors.js';
+import type { ApplicationServiceClient } from '../application-client.js';
+import type { AdmitCardService } from '../services/admit-card.service.js';
+import type { AllocationDeadlineScheduler } from '../services/allocation-scheduler.js';
 import type { AllocationService } from '../services/allocation.service.js';
 import {
   cancelCentreSchema,
   parseUuid,
   reallocateExamSchema,
   runAllocationSchema,
+  schedulerTickSchema,
   validateBody,
 } from '../validation.js';
 
 export interface AllocationsRouterDeps {
   allocationService: AllocationService;
+  admitCardService?: AdmitCardService;
+  allocationScheduler?: AllocationDeadlineScheduler;
+  applicationClient?: ApplicationServiceClient;
   jwtSecret: string;
   adminSecret: string;
 }
@@ -33,6 +40,8 @@ export function createAllocationsRouter(deps: AllocationsRouterDeps): Router {
       const result = await deps.allocationService.runAllocation(input.examId, {
         syncFromApplicationService: input.syncFromApplicationService,
         requirePaymentSettlement: input.requirePaymentSettlement,
+        examDate: input.examDate,
+        shift: input.shift,
       });
       res.status(200).json(result);
     } catch (err) {
@@ -66,12 +75,82 @@ export function createAllocationsRouter(deps: AllocationsRouterDeps): Router {
       try {
         const input = validateBody(reallocateExamSchema, req.body);
         const result = await deps.allocationService.runTargetedReallocation(input.examId);
-        res.status(200).json(result);
+        let replacementBatch: unknown = null;
+        if (deps.admitCardService && result.reallocatedApplicationIds?.length) {
+          try {
+            replacementBatch = await deps.admitCardService.triggerGenerationBatch(input.examId, {
+              batchKind: 'REPLACEMENT',
+              priority: 9,
+              onlyApplicationIds: result.reallocatedApplicationIds,
+            });
+          } catch (err) {
+            replacementBatch = {
+              error: err instanceof Error ? err.message : 'failed_to_schedule',
+            };
+          }
+        }
+
+        if (
+          deps.applicationClient?.getApplicationSummary &&
+          deps.applicationClient?.dispatchNotification
+        ) {
+          for (const appId of result.reallocatedApplicationIds ?? []) {
+            try {
+              const contact = await deps.applicationClient.getApplicationSummary(appId);
+              await deps.applicationClient.dispatchNotification({
+                channel: 'SMS',
+                idempotencyKey: `centre-reallocated:${input.examId}:${appId}`,
+                recipient: contact?.mobile || contact?.email || appId,
+                candidateId: contact?.candidateId,
+                applicationId: appId,
+                eventType: 'CENTRE_REALLOCATED',
+                messageBody: `Examination centre updated for exam ${input.examId}. Replacement admit card queued.`,
+              });
+            } catch {
+              // Non-fatal: simulator 503 injection or network blip must not fail reallocation
+            }
+          }
+        }
+
+        res.status(200).json({ ...result, replacementBatch });
       } catch (err) {
         next(err);
       }
     },
   );
+
+  if (deps.allocationScheduler) {
+    router.post(
+      '/scheduler/tick',
+      guardAdmin,
+      async (req: Request, res: Response, next: NextFunction) => {
+        try {
+          const input = validateBody(schedulerTickSchema, req.body ?? {});
+          const outcome = await deps.allocationScheduler!.runTick({
+            nowOverride: input.currentTime ? new Date(input.currentTime) : undefined,
+            examIdFilter: input.examId,
+            includeTest: input.includeTest,
+          });
+          res.status(200).json(outcome);
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    router.get(
+      '/scheduler/status',
+      guardAdmin,
+      async (_req: Request, res: Response, next: NextFunction) => {
+        try {
+          const states = await deps.allocationScheduler!.listStates();
+          res.status(200).json({ states });
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+  }
 
   router.get('/lifecycle', guardAdmin, async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -129,6 +208,40 @@ export function createAllocationsRouter(deps: AllocationsRouterDeps): Router {
       next(err);
     }
   });
+
+  router.get(
+    '/internal/lookup',
+    guardAdmin,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const rawApplicationId = req.query.applicationId;
+        const rawReferenceNumber = req.query.referenceNumber;
+        const rawExamId = req.query.examId;
+
+        const applicationId =
+          typeof rawApplicationId === 'string' && rawApplicationId.trim() !== ''
+            ? parseUuid(rawApplicationId.trim(), 'applicationId')
+            : undefined;
+        const examId =
+          typeof rawExamId === 'string' && rawExamId.trim() !== ''
+            ? parseUuid(rawExamId.trim(), 'examId')
+            : undefined;
+        const referenceNumber =
+          typeof rawReferenceNumber === 'string' && rawReferenceNumber.trim() !== ''
+            ? rawReferenceNumber.trim()
+            : undefined;
+
+        const lookup = await deps.allocationService.lookupCandidateForEvaluation({
+          applicationId,
+          referenceNumber,
+          examId,
+        });
+        res.status(200).json(lookup);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.get('/me', guardCandidate, async (req: Request, res: Response, next: NextFunction) => {
     try {

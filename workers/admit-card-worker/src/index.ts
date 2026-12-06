@@ -53,6 +53,29 @@ async function main(): Promise<void> {
     connectRabbitMQ: async () => {
       await storage.ensureBucket();
       await rabbitClient.connect();
+      // Dedicated high-priority queue for replacement admit cards (centre cancellations & photo updates)
+      await rabbitClient.consume<AdmitCardGenerationRequestedV1Payload>(
+        {
+          queue: `${config.rabbitmqQueue}.priority`,
+          exchange: config.rabbitmqExchange,
+          routingKeys: [EVENT_ROUTING_KEYS.ADMIT_CARD_REPLACEMENT_REQUESTED_V1],
+          prefetch: Math.max(10, config.prefetch * 2),
+          maxRetries: config.maxRetries,
+          retryDelayMs: config.retryDelayMs,
+          validatePayload: validateAdmitCardGenerationRequestedV1Payload,
+        },
+        (envelope, context) =>
+          processAdmitCardGenerationJob(envelope, context, {
+            workerId: `${workerId}-priority`,
+            examClient,
+            appClient,
+            storage,
+            logger,
+            maxRetries: config.maxRetries,
+            jobDelayMs: config.jobDelayMs,
+          }),
+      );
+
       await rabbitClient.consume<AdmitCardGenerationRequestedV1Payload>(
         {
           queue: config.rabbitmqQueue,

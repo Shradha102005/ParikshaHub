@@ -48,19 +48,17 @@ Background Workers:
    - Database: `examination_db`.
 
 3. **Evaluation Service (`services/evaluation-service`)**
-   - Owns answer keys, OMR/answer sheet ingestion, scoring coordination, and published results (future phases).
-   - Phase 1: Exposes `GET /health` and verifies connectivity to PostgreSQL, Redis, and RabbitMQ.
+   - Owns Scanning Hub credentials (`ScanningHub` with scrypt-peppered API keys & role isolation), resumable single/chunked answer sheet upload batches (`ScanBatch`, `ScanUploadSheet`, `UploadChunk`), genuine raster OMR image extraction (`omr-raster-homography-v2` via `pngjs` + `OMR` traceability fields), manual review queue & resolution, versioned provisional/revised answer keys (`AnswerKeyRevision`, `AnswerKeyPaper`, `AnswerKeyQuestion`), scoring batches/jobs, shift normalisation (`NormalisationRun`), immutable candidate result versions (`ExamResultVersion`, `CandidateResultSnapshot`), and the Department Merit Handoff Simulator (`DepartmentSimulatorState`, `DepartmentMeritSubmission`).
    - Database: `evaluation_db`.
 
 ### Background Workers
 
 1. **Admit Card Worker (`workers/admit-card-worker`)**
-   - Independent Node.js process consuming `AdmitCardGenerationRequested.v1` (`noAck: false`, `prefetch: 1`) without direct database access. Fetches candidate info/photographs via `application-service` APIs, claims/completes jobs via `examination-service` APIs, generates PDF+QR documents (`pdfkit` + `qrcode`), uploads PDFs to MinIO, and runs startup crash recovery (`/internal/admit-cards/recover`).
+   - Independent Node.js process consuming both `AdmitCardGenerationRequested.v1` (`admit-card-worker.jobs`) and high-priority `admit-card.replacement.requested.v1` (`admit-card-worker.jobs.priority`) without direct database access. Fetches candidate info/photographs via `application-service` APIs, claims/completes jobs via `examination-service` APIs, generates PDF+QR documents (`pdfkit` + `qrcode`), uploads PDFs to MinIO, and runs startup crash recovery (`/internal/admit-cards/recover`).
    - Exposes `/health` and `/ready` on port `3011` and handles `SIGINT`/`SIGTERM` cleanly.
 
 2. **Scoring Worker (`workers/scoring-worker`)**
-   - Independent Node.js process responsible for asynchronous answer sheet scoring using MinIO-stored assets (future phases).
-   - Phase 1: Connects to RabbitMQ, verifies Redis and MinIO connectivity, exposes `/health` and `/ready` on port `3012`, logs lifecycle events, and handles `SIGINT`/`SIGTERM` gracefully.
+   - Independent Node.js process consuming `ScoringRequested.v1` / `RescoringRequested.v1`, verifying MinIO object SHA-256 digests, computing per-question negative/dropped-question marks via `evaluateSheetResponses`, completing scoring jobs idempotently, and running startup recovery on port `3012`.
 
 ## 3. Event Communication Flow
 

@@ -54,6 +54,43 @@ export function parseAccessibilityFacilities(raw: unknown): AccessibilityFacilit
   };
 }
 
+export const centreSessionSchema = z
+  .object({
+    examDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'examDate must be in YYYY-MM-DD format'),
+    shift: z.string().trim().min(1).max(80),
+    sessionKey: z.string().trim().min(1).max(160).optional(),
+  })
+  .strict();
+
+export type CentreSessionConfig = z.infer<typeof centreSessionSchema>;
+
+export function parseAvailableSessions(raw: unknown): CentreSessionConfig[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is { examDate?: unknown; shift?: unknown; sessionKey?: unknown } =>
+        typeof item === 'object' && item !== null,
+    )
+    .filter(
+      (item) => typeof item.examDate === 'string' && typeof item.shift === 'string',
+    )
+    .map((item) => {
+      const examDate = String(item.examDate).trim();
+      const shift = String(item.shift).trim();
+      return {
+        examDate,
+        shift,
+        sessionKey:
+          typeof item.sessionKey === 'string' && item.sessionKey.trim()
+            ? item.sessionKey.trim()
+            : `${examDate}|${shift.toUpperCase()}`,
+      };
+    });
+}
+
 export const createCentreSchema = z
   .object({
     centreName: z
@@ -80,8 +117,10 @@ export const createCentreSchema = z
       .positive('totalSeatCapacity must be greater than 0')
       .max(100000),
     accessibilityFacilities: accessibilityFacilitiesSchema.optional(),
+    availableSessions: z.array(centreSessionSchema).max(20).optional(),
     isActive: z.boolean().optional(),
     isTestData: z.boolean().optional(),
+    isSimulation: z.boolean().optional(),
   })
   .strict();
 
@@ -100,8 +139,10 @@ export const updateCentreSchema = z
     fullAddress: z.string().trim().min(5).max(500).optional(),
     totalSeatCapacity: z.number().int().positive().max(100000).optional(),
     accessibilityFacilities: accessibilityFacilitiesSchema.optional(),
+    availableSessions: z.array(centreSessionSchema).max(20).optional(),
     isActive: z.boolean().optional(),
     isTestData: z.boolean().optional(),
+    isSimulation: z.boolean().optional(),
   })
   .strict();
 
@@ -124,6 +165,28 @@ export const updateScheduleSchema = z
       )
       .optional(),
     requirePaymentSettlement: z.boolean().optional(),
+    applicationDeadline: z
+      .preprocess(
+        (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+        z.string().datetime().nullable(),
+      )
+      .optional(),
+  })
+  .strict();
+
+export const verifyAdmitCardSchema = z
+  .object({
+    admitCardNumber: z.string().trim().min(1).max(120).optional(),
+    applicationId: uuidSchema.optional(),
+    qrPayload: z.string().trim().min(2).max(2000).optional(),
+  })
+  .strict();
+
+export const schedulerTickSchema = z
+  .object({
+    currentTime: z.string().datetime().optional(),
+    examId: uuidSchema.optional(),
+    includeTest: z.boolean().optional(),
   })
   .strict();
 
@@ -132,6 +195,12 @@ export const runAllocationSchema = z
     examId: uuidSchema,
     syncFromApplicationService: z.boolean().optional(),
     requirePaymentSettlement: z.boolean().optional(),
+    examDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'examDate must be in YYYY-MM-DD format')
+      .optional(),
+    shift: z.string().trim().min(1).max(80).optional(),
   })
   .strict();
 

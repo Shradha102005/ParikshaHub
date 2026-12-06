@@ -37,6 +37,13 @@ export interface PaymentServiceOptions {
   querySimulatorStatus: (paymentId: string) => Promise<SimulatorStatusSnapshot>;
   hasSimulatorOverride?: (paymentId: string) => boolean;
   onOutboxCreated?: () => void;
+  onPaymentSettled?: (payment: {
+    id: string;
+    applicationId: string;
+    candidateId: string;
+    status: PaymentStatus;
+    amount: number;
+  }) => Promise<void> | void;
 }
 
 const paymentWithDetailsInclude = {
@@ -102,6 +109,7 @@ export class PaymentService {
   private readonly querySimulatorStatus: PaymentServiceOptions['querySimulatorStatus'];
   private readonly hasSimulatorOverride?: (paymentId: string) => boolean;
   private readonly onOutboxCreated?: () => void;
+  private readonly onPaymentSettled?: PaymentServiceOptions['onPaymentSettled'];
 
   constructor(options: PaymentServiceOptions) {
     this.prisma = options.prisma;
@@ -113,6 +121,29 @@ export class PaymentService {
     this.querySimulatorStatus = options.querySimulatorStatus;
     this.hasSimulatorOverride = options.hasSimulatorOverride;
     this.onOutboxCreated = options.onOutboxCreated;
+    this.onPaymentSettled = options.onPaymentSettled;
+  }
+
+  private async notifyPaymentSettled(payment: {
+    id: string;
+    applicationId: string;
+    candidateId: string;
+    status: PaymentStatus;
+    amount: number;
+  }) {
+    if (
+      this.onPaymentSettled &&
+      (payment.status === PaymentStatus.SUCCESS || payment.status === PaymentStatus.WAIVED)
+    ) {
+      try {
+        await this.onPaymentSettled(payment);
+      } catch (err) {
+        this.logger.warn('Payment settled notification hook failed (non-fatal)', {
+          paymentId: payment.id,
+          error: err instanceof Error ? err.message : 'unknown',
+        });
+      }
+    }
   }
 
   private buildCheckoutMetadata(payment: {
@@ -602,6 +633,7 @@ export class PaymentService {
 
     if (result.outboxCreated) {
       this.onOutboxCreated?.();
+      await this.notifyPaymentSettled(result.payment);
     }
 
     return {
@@ -885,6 +917,7 @@ export class PaymentService {
 
     if (reconciled.outboxCreated) {
       this.onOutboxCreated?.();
+      await this.notifyPaymentSettled(reconciled.payment);
     }
 
     return reconciled.payment;
@@ -1013,6 +1046,7 @@ export class PaymentService {
     });
 
     this.onOutboxCreated?.();
+    await this.notifyPaymentSettled(result.payment);
     return result;
   }
 
@@ -1407,6 +1441,9 @@ export class PaymentService {
 
     if (outcome.outboxCreated) {
       this.onOutboxCreated?.();
+      if (outcome.payment) {
+        await this.notifyPaymentSettled(outcome.payment);
+      }
     }
 
     return outcome;

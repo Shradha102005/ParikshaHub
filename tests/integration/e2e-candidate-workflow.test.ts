@@ -109,6 +109,7 @@ describe('ParikshaHub Genuine End-to-End Candidate & Test-Data Isolation Workflo
 
   const createdExamIds: string[] = [];
   const createdCentreIds: string[] = [];
+  const deactivatedPreExistingCentreIds: string[] = [];
   const createdUserIds: string[] = [];
   const createdCandidateIds: string[] = [];
   const createdAppIds: string[] = [];
@@ -260,6 +261,26 @@ describe('ParikshaHub Genuine End-to-End Candidate & Test-Data Isolation Workflo
     hydDistrictId = distBody.districts.find((d) => d.name === 'Hyderabad')!.id;
     rrdDistrictId = distBody.districts.find((d) => d.name === 'Rangareddy')!.id;
     wglDistrictId = distBody.districts.find((d) => d.name === 'Warangal')!.id;
+
+    // Preserve pre-existing active non-test centres (e.g. seeded simulation centres) while
+    // temporarily deactivating them so the single-seat overflow assertion below stays isolated.
+    const preExistingActive = await examPrisma.examinationCentre.findMany({
+      where: {
+        isTestData: false,
+        isActive: true,
+        districtId: { in: [hydDistrictId, rrdDistrictId, wglDistrictId] },
+      },
+      select: { id: true },
+    });
+    if (preExistingActive.length > 0) {
+      for (const row of preExistingActive) {
+        deactivatedPreExistingCentreIds.push(row.id);
+      }
+      await examPrisma.examinationCentre.updateMany({
+        where: { id: { in: deactivatedPreExistingCentreIds } },
+        data: { isActive: false },
+      });
+    }
   });
 
   afterAll(async () => {
@@ -301,6 +322,12 @@ describe('ParikshaHub Genuine End-to-End Candidate & Test-Data Isolation Workflo
     if (createdCentreIds.length > 0) {
       await examPrisma.examinationCentre.deleteMany({
         where: { id: { in: createdCentreIds } },
+      });
+    }
+    if (deactivatedPreExistingCentreIds.length > 0) {
+      await examPrisma.examinationCentre.updateMany({
+        where: { id: { in: deactivatedPreExistingCentreIds } },
+        data: { isActive: true },
       });
     }
 

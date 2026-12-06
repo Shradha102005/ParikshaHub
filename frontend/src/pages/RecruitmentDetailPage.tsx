@@ -99,6 +99,38 @@ export function RecruitmentDetailPage() {
             </tbody>
           </table>
 
+          {recruitment.jobPosts && recruitment.jobPosts.length > 0 && (
+            <div style={{ marginBottom: '1rem' }}>
+              <h3>Job Posts Under This Recruitment</h3>
+              <table className="kv-table">
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>Post Name</th>
+                    <th>Department</th>
+                    <th>Vacancies</th>
+                    <th>Age Range</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recruitment.jobPosts.map((post) => (
+                    <tr key={post.id}>
+                      <td>
+                        <code>{post.postCode}</code>
+                      </td>
+                      <td>{post.postName}</td>
+                      <td>{post.departmentName}</td>
+                      <td>{post.vacancies}</td>
+                      <td>
+                        {post.minAge}–{post.maxAge} yrs
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           {!user ? (
             <div className="btn-row">
               <Link to="/login" className="btn">

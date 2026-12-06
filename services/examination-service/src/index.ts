@@ -6,6 +6,9 @@ import { loadConfig } from './config.js';
 import { startExaminationEventConsumers } from './consumer.js';
 import { ExamOutboxPublisher } from './outbox/publisher.js';
 import { checkDatabaseHealth, createPrismaClient } from './prisma.js';
+import { AdmitCardService } from './services/admit-card.service.js';
+import { AllocationDeadlineScheduler } from './services/allocation-scheduler.js';
+import { AllocationService } from './services/allocation.service.js';
 import { MinioAdmitCardStorage } from './storage/minio.js';
 
 async function main(): Promise<void> {
@@ -40,19 +43,6 @@ async function main(): Promise<void> {
     create: { serviceName: config.serviceName, phase: 'block-3' },
   });
 
-  await rabbitClient.connect();
-  await startExaminationEventConsumers(
-    rabbitClient,
-    {
-      queue: config.rabbitmqQueue,
-      paymentQueue: config.paymentEventsQueue,
-      exchange: config.rabbitmqExchange,
-    },
-    logger,
-    prisma,
-    applicationClient,
-  );
-
   const outboxPublisher = new ExamOutboxPublisher({
     prisma,
     publishEvent: (envelope, routingKey) =>
@@ -64,7 +54,46 @@ async function main(): Promise<void> {
     pollIntervalMs: config.outboxPollIntervalMs,
     batchSize: config.outboxBatchSize,
   });
+
+  const allocationService = new AllocationService({
+    prisma,
+    logger,
+    applicationClient,
+    defaultRequirePaymentSettlement: config.requirePaymentForAllocation,
+  });
+  const admitCardService = new AdmitCardService({
+    prisma,
+    logger,
+    bucket: config.minioBucket,
+    onOutboxCreated: () => outboxPublisher.trigger(),
+    applicationClient,
+  });
+  const allocationScheduler = new AllocationDeadlineScheduler({
+    prisma,
+    applicationClient,
+    logger,
+    defaultRequirePaymentSettlement: config.requirePaymentForAllocation,
+    onOutboxCreated: () => outboxPublisher.trigger(),
+    intervalMs: config.schedulerIntervalMs,
+  });
+
+  await rabbitClient.connect();
+  await startExaminationEventConsumers(
+    rabbitClient,
+    {
+      queue: config.rabbitmqQueue,
+      paymentQueue: config.paymentEventsQueue,
+      exchange: config.rabbitmqExchange,
+      allocationService,
+      admitCardService,
+    },
+    logger,
+    prisma,
+    applicationClient,
+  );
+
   outboxPublisher.start();
+  allocationScheduler.start();
 
   const app = createExaminationApp({
     serviceName: config.serviceName,
@@ -82,6 +111,9 @@ async function main(): Promise<void> {
     storage,
     admitCardBucket: config.minioBucket,
     onOutboxCreated: () => outboxPublisher.trigger(),
+    allocationService,
+    admitCardService,
+    allocationScheduler,
   });
 
   const server = app.listen(config.port, () => {
@@ -94,6 +126,7 @@ async function main(): Promise<void> {
 
   const shutdown = async (signal: string): Promise<void> => {
     logger.info('Shutting down Examination Service', { signal });
+    allocationScheduler.stop();
     await outboxPublisher.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rabbitClient.close();

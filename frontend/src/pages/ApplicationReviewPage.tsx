@@ -110,6 +110,20 @@ export function ApplicationReviewPage() {
             </ol>
           )}
 
+          {application.selectedJobPosts && application.selectedJobPosts.length > 0 && (
+            <>
+              <h3>Selected Job Posts</h3>
+              <ol>
+                {application.selectedJobPosts.map((sp) => (
+                  <li key={sp.id}>
+                    <strong>{sp.jobPost.postCode}</strong> — {sp.jobPost.postName} (
+                    {sp.jobPost.departmentName})
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+
           <h3>Uploaded Documents</h3>
           {application.documents.length === 0 ? (
             <p className="muted">No documents uploaded.</p>

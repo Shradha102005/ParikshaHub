@@ -4,6 +4,7 @@ import {
   api,
   type ApplicationRecord,
   type DistrictOption,
+  type JobPostDto,
 } from '../api/client.ts';
 import { ErrorBanner } from '../components/ErrorBanner.tsx';
 
@@ -13,6 +14,9 @@ export function ApplicationFormPage() {
 
   const [application, setApplication] = useState<ApplicationRecord | null>(null);
   const [districts, setDistricts] = useState<DistrictOption[]>([]);
+  const [eligiblePosts, setEligiblePosts] = useState<JobPostDto[]>([]);
+  const [ineligibleCount, setIneligibleCount] = useState(0);
+  const [selectedPostIds, setSelectedPostIds] = useState<string[]>([]);
   const [disabilityStatus, setDisabilityStatus] = useState(false);
   const [requiresScribe, setRequiresScribe] = useState(false);
   const [districtId1, setDistrictId1] = useState('');
@@ -44,6 +48,17 @@ export function ApplicationFormPage() {
         setDistrictId1(prefs.find((p) => p.preferenceRank === 1)?.districtId ?? '');
         setDistrictId2(prefs.find((p) => p.preferenceRank === 2)?.districtId ?? '');
         setDistrictId3(prefs.find((p) => p.preferenceRank === 3)?.districtId ?? '');
+        setSelectedPostIds((app.selectedJobPosts ?? []).map((sp) => sp.jobPostId));
+
+        try {
+          const postRes = await api.listEligiblePosts(app.recruitmentId);
+          if (active) {
+            setEligiblePosts(postRes.eligiblePosts);
+            setIneligibleCount(postRes.ineligiblePosts.length);
+          }
+        } catch {
+          // Non-fatal if profile incomplete or recruitment has no posts
+        }
       } catch (err) {
         if (active) setError(err);
       } finally {
@@ -64,6 +79,12 @@ export function ApplicationFormPage() {
     return prefs;
   };
 
+  const togglePostSelection = (postId: string) => {
+    setSelectedPostIds((prev) =>
+      prev.includes(postId) ? prev.filter((idVal) => idVal !== postId) : [...prev, postId],
+    );
+  };
+
   const saveDraft = async (goNext: boolean) => {
     if (!id) return;
     setError(null);
@@ -74,6 +95,7 @@ export function ApplicationFormPage() {
         disabilityStatus,
         requiresScribe,
         districtPreferences: buildPreferences(),
+        ...(eligiblePosts.length > 0 || selectedPostIds.length > 0 ? { selectedPostIds } : {}),
       });
       setApplication(res.application);
       if (goNext) {
@@ -217,6 +239,47 @@ export function ApplicationFormPage() {
             ))}
           </select>
         </div>
+
+        <h3>Eligible Job Posts</h3>
+        {eligiblePosts.length === 0 ? (
+          <p className="muted">
+            No additional job-post restrictions configured or complete your profile DOB/category to
+            view eligible posts.
+          </p>
+        ) : (
+          <div style={{ marginBottom: '1rem' }}>
+            <p className="muted">
+              Only posts matching your age, category, and gender criteria are selectable below (
+              {ineligibleCount} post(s) filtered out by eligibility rules).
+            </p>
+            {eligiblePosts.map((post) => {
+              const checked = selectedPostIds.includes(post.id);
+              const order = checked ? selectedPostIds.indexOf(post.id) + 1 : null;
+              return (
+                <div
+                  key={post.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    marginBottom: '0.4rem',
+                  }}
+                >
+                  <input
+                    id={`job-post-${post.id}`}
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => togglePostSelection(post.id)}
+                  />
+                  <label htmlFor={`job-post-${post.id}`}>
+                    <strong>{post.postCode}</strong> — {post.postName} ({post.departmentName})
+                    {order ? ` [Priority #${order}]` : ''}
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="btn-row">
           <button type="submit" className="btn btn-secondary" disabled={saving}>

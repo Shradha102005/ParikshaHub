@@ -16,6 +16,7 @@ import {
   Prisma,
   type PrismaClient,
 } from '../../generated/prisma/index.js';
+import type { ApplicationServiceClient } from '../application-client.js';
 import {
   BadRequestError,
   ConflictError,
@@ -94,22 +95,27 @@ export class AdmitCardService {
   private readonly logger: StructuredLogger;
   private readonly bucket: string;
   private readonly onOutboxCreated?: () => void;
+  private readonly applicationClient?: ApplicationServiceClient;
 
   constructor(options: {
     prisma: PrismaClient;
     logger: StructuredLogger;
     bucket: string;
     onOutboxCreated?: () => void;
+    applicationClient?: ApplicationServiceClient;
   }) {
     this.prisma = options.prisma;
     this.logger = options.logger;
     this.bucket = options.bucket;
     this.onOutboxCreated = options.onOutboxCreated;
+    this.applicationClient = options.applicationClient;
   }
 
   private toBatchDto(batch: {
     id: string;
     examId: string;
+    batchKind?: string;
+    priority?: number;
     status: AdmitCardBatchStatus;
     totalJobs: number;
     completedJobs: number;
@@ -125,6 +131,8 @@ export class AdmitCardService {
     return {
       id: batch.id,
       examId: batch.examId,
+      batchKind: batch.batchKind ?? 'BULK',
+      priority: batch.priority ?? 1,
       status: batch.status,
       totalJobs: batch.totalJobs,
       completedJobs: batch.completedJobs,
@@ -292,24 +300,45 @@ export class AdmitCardService {
     return status;
   }
 
-  public async triggerGenerationBatch(examId: string) {
+  public async triggerGenerationBatch(
+    examId: string,
+    options: {
+      batchKind?: 'BULK' | 'REPLACEMENT';
+      priority?: number;
+      onlyApplicationIds?: string[];
+    } = {},
+  ) {
+    const batchKind = options.batchKind ?? 'BULK';
+    const priority = options.priority ?? (batchKind === 'REPLACEMENT' ? 9 : 1);
+    const routingKey =
+      priority >= 5
+        ? EVENT_ROUTING_KEYS.ADMIT_CARD_REPLACEMENT_REQUESTED_V1
+        : EVENT_ROUTING_KEYS.ADMIT_CARD_GENERATION_REQUESTED_V1;
+    const eventType =
+      priority >= 5
+        ? EVENT_TYPES.ADMIT_CARD_REPLACEMENT_REQUESTED
+        : EVENT_TYPES.ADMIT_CARD_GENERATION_REQUESTED;
+
     const outcome = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('parikshahub:admit-cards:' || ${examId}))`;
 
-      const activeBatch = await tx.admitCardBatch.findFirst({
-        where: {
-          examId,
-          status: { in: [AdmitCardBatchStatus.QUEUED, AdmitCardBatchStatus.PROCESSING] },
-        },
-        orderBy: { requestedAt: 'desc' },
-      });
+      if (batchKind === 'BULK') {
+        const activeBatch = await tx.admitCardBatch.findFirst({
+          where: {
+            examId,
+            batchKind: 'BULK',
+            status: { in: [AdmitCardBatchStatus.QUEUED, AdmitCardBatchStatus.PROCESSING] },
+          },
+          orderBy: { requestedAt: 'desc' },
+        });
 
-      if (activeBatch) {
-        return {
-          batch: this.toBatchDto(activeBatch),
-          jobsCreated: 0,
-          idempotentReplay: true,
-        };
+        if (activeBatch) {
+          return {
+            batch: this.toBatchDto(activeBatch),
+            jobsCreated: 0,
+            idempotentReplay: true,
+          };
+        }
       }
 
       const allocatedCandidates = await tx.candidateAllocation.findMany({
@@ -317,6 +346,9 @@ export class AdmitCardService {
           examId,
           status: AllocationStatus.ALLOCATED,
           centreId: { not: null },
+          ...(options.onlyApplicationIds && options.onlyApplicationIds.length > 0
+            ? { applicationId: { in: options.onlyApplicationIds } }
+            : {}),
         },
         include: {
           submittedApplication: true,
@@ -325,6 +357,13 @@ export class AdmitCardService {
       });
 
       if (allocatedCandidates.length === 0) {
+        if (options.onlyApplicationIds && options.onlyApplicationIds.length > 0) {
+          return {
+            batch: null,
+            jobsCreated: 0,
+            idempotentReplay: false,
+          };
+        }
         throw new BadRequestError(
           `No ALLOCATED candidates found for exam ${examId}; run allocation before generating admit cards`,
         );
@@ -332,13 +371,13 @@ export class AdmitCardService {
 
       const existingCards = await tx.admitCard.findMany({
         where: { examId },
-        select: { applicationId: true },
       });
-      const existingCardAppIds = new Set(existingCards.map((c) => c.applicationId));
+      const existingCardByAppId = new Map(existingCards.map((c) => [c.applicationId, c]));
 
-      const targets = allocatedCandidates.filter(
-        (alloc) => !existingCardAppIds.has(alloc.applicationId),
-      );
+      const targets = allocatedCandidates.filter((alloc) => {
+        const card = existingCardByAppId.get(alloc.applicationId);
+        return !card || !isAdmitCardCurrentForAllocation(card, alloc);
+      });
 
       if (targets.length === 0) {
         const latestCompleted = await tx.admitCardBatch.findFirst({
@@ -358,6 +397,8 @@ export class AdmitCardService {
       const batch = await tx.admitCardBatch.create({
         data: {
           examId,
+          batchKind,
+          priority,
           status: AdmitCardBatchStatus.QUEUED,
           totalJobs: targets.length,
           completedJobs: 0,
@@ -381,7 +422,7 @@ export class AdmitCardService {
         const outboxId = randomUUID();
         const envelope = createEventEnvelope<AdmitCardGenerationRequestedV1Payload>({
           eventId: outboxId,
-          eventType: EVENT_TYPES.ADMIT_CARD_GENERATION_REQUESTED,
+          eventType,
           eventVersion: 'v1',
           timestamp: now.toISOString(),
           payload: {
@@ -399,7 +440,7 @@ export class AdmitCardService {
           data: {
             id: outboxId,
             aggregateId: job.id,
-            eventType: EVENT_ROUTING_KEYS.ADMIT_CARD_GENERATION_REQUESTED_V1,
+            eventType: routingKey,
             payload: envelope as unknown as Prisma.InputJsonValue,
             status: OutboxStatus.PENDING,
           },
@@ -409,6 +450,8 @@ export class AdmitCardService {
       this.logger.info('Created admit-card generation batch and outbox jobs', {
         examId,
         batchId: batch.id,
+        batchKind,
+        priority,
         totalJobs: targets.length,
       });
 
@@ -441,11 +484,19 @@ export class AdmitCardService {
         throw new NotFoundError(`Admit card job ${jobId} not found`);
       }
 
+      const allocation = await tx.candidateAllocation.findUnique({
+        where: { applicationId: job.applicationId },
+        include: {
+          centre: true,
+          submittedApplication: true,
+        },
+      });
+
       const existingCard = await tx.admitCard.findUnique({
         where: { applicationId: job.applicationId },
       });
 
-      if (existingCard) {
+      if (existingCard && isAdmitCardCurrentForAllocation(existingCard, allocation)) {
         if (job.status !== AdmitCardJobStatus.COMPLETED) {
           await tx.admitCardJob.update({
             where: { id: job.id },
@@ -471,14 +522,6 @@ export class AdmitCardService {
           error: job.lastError ?? 'Maximum retry attempts exceeded',
         };
       }
-
-      const allocation = await tx.candidateAllocation.findUnique({
-        where: { applicationId: job.applicationId },
-        include: {
-          centre: true,
-          submittedApplication: true,
-        },
-      });
 
       if (
         !allocation ||
@@ -515,12 +558,21 @@ export class AdmitCardService {
         });
       }
 
-      const admitCardNumber = buildAdmitCardNumber({
+      const baseCardNumber = buildAdmitCardNumber({
         examId: job.examId,
         applicationId: job.applicationId,
         referenceNumber: allocation.submittedApplication.referenceNumber,
       });
-      const objectKey = buildAdmitCardObjectKey(job.examId, job.applicationId);
+      let admitCardNumber = baseCardNumber;
+      let objectKey = buildAdmitCardObjectKey(job.examId, job.applicationId);
+
+      if (existingCard) {
+        const revMatch = /-R(\d+)$/.exec(existingCard.admitCardNumber);
+        const nextRev = revMatch ? Number(revMatch[1]) + 1 : 2;
+        admitCardNumber = `${baseCardNumber}-R${nextRev}`;
+        objectKey = `admit-cards/${job.examId}/${job.applicationId}-r${nextRev}.pdf`;
+      }
+
       const qrCodePayload = buildQrPayload({
         admitCardNumber,
         applicationId: job.applicationId,
@@ -599,7 +651,7 @@ export class AdmitCardService {
 
       const now = new Date();
 
-      if (existingCard) {
+      if (existingCard && existingCard.isValid && existingCard.admitCardNumber === input.admitCardNumber) {
         if (job.status !== AdmitCardJobStatus.COMPLETED) {
           await tx.admitCardJob.update({
             where: { id: job.id },
@@ -620,32 +672,61 @@ export class AdmitCardService {
 
       let createdCard;
       try {
-        createdCard = await tx.admitCard.create({
-          data: {
-            admitCardNumber: input.admitCardNumber,
-            applicationId: job.applicationId,
-            candidateId: job.candidateId,
-            userId: job.userId,
-            examId: job.examId,
-            jobId: job.id,
-            batchId: job.batchId,
-            bucket: input.bucket,
-            objectKey: input.objectKey,
-            fileName: input.fileName,
-            mimeType: 'application/pdf',
-            fileSize: input.fileSize,
-            checksumSha256: input.checksumSha256,
-            qrCodePayload: input.qrCodePayload,
-            centreId: input.centreId,
-            centreCode: input.centreCode,
-            centreName: input.centreName,
-            districtName: input.districtName ?? null,
-            fullAddress: input.fullAddress,
-            examDate: input.examDate ?? null,
-            shift: input.shift ?? null,
-            generatedAt: now,
-          },
-        });
+        if (existingCard) {
+          createdCard = await tx.admitCard.update({
+            where: { id: existingCard.id },
+            data: {
+              admitCardNumber: input.admitCardNumber,
+              jobId: job.id,
+              batchId: job.batchId,
+              bucket: input.bucket,
+              objectKey: input.objectKey,
+              fileName: input.fileName,
+              mimeType: 'application/pdf',
+              fileSize: input.fileSize,
+              checksumSha256: input.checksumSha256,
+              qrCodePayload: input.qrCodePayload,
+              centreId: input.centreId,
+              centreCode: input.centreCode,
+              centreName: input.centreName,
+              districtName: input.districtName ?? null,
+              fullAddress: input.fullAddress,
+              examDate: input.examDate ?? null,
+              shift: input.shift ?? null,
+              isValid: true,
+              invalidatedAt: null,
+              invalidationReason: null,
+              generatedAt: now,
+            },
+          });
+        } else {
+          createdCard = await tx.admitCard.create({
+            data: {
+              admitCardNumber: input.admitCardNumber,
+              applicationId: job.applicationId,
+              candidateId: job.candidateId,
+              userId: job.userId,
+              examId: job.examId,
+              jobId: job.id,
+              batchId: job.batchId,
+              bucket: input.bucket,
+              objectKey: input.objectKey,
+              fileName: input.fileName,
+              mimeType: 'application/pdf',
+              fileSize: input.fileSize,
+              checksumSha256: input.checksumSha256,
+              qrCodePayload: input.qrCodePayload,
+              centreId: input.centreId,
+              centreCode: input.centreCode,
+              centreName: input.centreName,
+              districtName: input.districtName ?? null,
+              fullAddress: input.fullAddress,
+              examDate: input.examDate ?? null,
+              shift: input.shift ?? null,
+              generatedAt: now,
+            },
+          });
+        }
       } catch (err) {
         if (isPrismaUniqueViolation(err)) {
           const raced = await tx.admitCard.findUnique({
@@ -731,6 +812,29 @@ export class AdmitCardService {
       this.onOutboxCreated?.();
     }
 
+    if (
+      !result.alreadyCompleted &&
+      this.applicationClient?.getApplicationSummary &&
+      this.applicationClient?.dispatchNotification
+    ) {
+      try {
+        const contact = await this.applicationClient.getApplicationSummary(
+          result.admitCard.applicationId,
+        );
+        await this.applicationClient.dispatchNotification({
+          channel: 'SMS',
+          idempotencyKey: `admit-card:${result.admitCard.admitCardNumber}`,
+          recipient: contact?.mobile || contact?.email || result.admitCard.applicationId,
+          candidateId: result.admitCard.candidateId,
+          applicationId: result.admitCard.applicationId,
+          eventType: 'ADMIT_CARD_GENERATED',
+          messageBody: `Admit card ${result.admitCard.admitCardNumber} is ready for download (Centre ${result.admitCard.centreCode}).`,
+        });
+      } catch {
+        // Non-fatal: simulator 503 or unreachable simulator must not fail card issuance
+      }
+    }
+
     return result;
   }
 
@@ -749,7 +853,7 @@ export class AdmitCardService {
       const existingCard = await tx.admitCard.findUnique({
         where: { applicationId: job.applicationId },
       });
-      if (existingCard || job.status === AdmitCardJobStatus.COMPLETED) {
+      if ((existingCard && existingCard.isValid) || job.status === AdmitCardJobStatus.COMPLETED) {
         return {
           status: AdmitCardJobStatus.COMPLETED,
           willRetry: false,
@@ -1195,5 +1299,107 @@ export class AdmitCardService {
     }
 
     return this.toAdmitCardDto(card);
+  }
+
+  public async invalidateAndRegenerateForPhotoUpdate(applicationId: string) {
+    const existingCard = await this.prisma.admitCard.findUnique({
+      where: { applicationId },
+    });
+    if (!existingCard) {
+      return { cardExisted: false, regenerated: false, batchId: null };
+    }
+
+    await this.prisma.admitCard.update({
+      where: { id: existingCard.id },
+      data: {
+        isValid: false,
+        invalidatedAt: new Date(),
+        invalidationReason: 'Candidate photograph updated; regenerating replacement admit card',
+      },
+    });
+
+    const regen = await this.triggerGenerationBatch(existingCard.examId, {
+      batchKind: 'REPLACEMENT',
+      priority: 9,
+      onlyApplicationIds: [applicationId],
+    });
+    return {
+      cardExisted: true,
+      regenerated: regen.jobsCreated > 0,
+      batchId: regen.batch?.id ?? null,
+    };
+  }
+
+  public async verifyAdmitCardQr(input: {
+    qrPayload?: string;
+    admitCardNumber?: string;
+    applicationId?: string;
+  }) {
+    let lookupAppId = input.applicationId;
+    let lookupNumber = input.admitCardNumber;
+
+    if (input.qrPayload) {
+      try {
+        const parsed = JSON.parse(input.qrPayload) as {
+          admitCardNumber?: string;
+          applicationId?: string;
+        };
+        if (parsed.applicationId && !lookupAppId) lookupAppId = parsed.applicationId;
+        if (parsed.admitCardNumber && !lookupNumber) lookupNumber = parsed.admitCardNumber;
+      } catch {
+        // Fallback to raw card number match if non-JSON string passed
+        if (!lookupNumber) lookupNumber = input.qrPayload.trim();
+      }
+    }
+
+    if (!lookupAppId && !lookupNumber) {
+      throw new BadRequestError('Provide qrPayload, admitCardNumber, or applicationId');
+    }
+
+    const card = lookupAppId
+      ? await this.prisma.admitCard.findUnique({ where: { applicationId: lookupAppId } })
+      : await this.prisma.admitCard.findUnique({ where: { admitCardNumber: lookupNumber! } });
+
+    if (!card) {
+      return {
+        valid: false,
+        status: 'NOT_FOUND' as const,
+        reason: 'Admit card not found',
+        admitCard: null,
+      };
+    }
+
+    const allocation = await this.prisma.candidateAllocation.findUnique({
+      where: { applicationId: card.applicationId },
+    });
+
+    if (!card.isValid || !isAdmitCardCurrentForAllocation(card, allocation)) {
+      return {
+        valid: false,
+        status: 'INVALIDATED' as const,
+        reason:
+          card.invalidationReason ??
+          'Examination centre allocation or schedule changed; admit card invalidated',
+        currentCardNumber: card.admitCardNumber,
+        admitCard: null,
+      };
+    }
+
+    if (lookupNumber && lookupNumber !== card.admitCardNumber) {
+      return {
+        valid: false,
+        status: 'INVALIDATED' as const,
+        reason: `Presented QR (${lookupNumber}) has been superseded by replacement admit card ${card.admitCardNumber}`,
+        currentCardNumber: card.admitCardNumber,
+        admitCard: null,
+      };
+    }
+
+    return {
+      valid: true,
+      status: 'VALID' as const,
+      reason: null,
+      admitCard: this.toAdmitCardDto(card),
+    };
   }
 }

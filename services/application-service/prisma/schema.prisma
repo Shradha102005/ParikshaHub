@@ -146,8 +146,30 @@ model Recruitment {
   createdAt            DateTime          @default(now())
   updatedAt            DateTime          @updatedAt
   applications         Application[]
+  jobPosts             JobPost[]
 
   @@index([status, isTestData])
+}
+
+model JobPost {
+  id                String               @id @default(uuid()) @db.Uuid
+  recruitmentId     String               @db.Uuid
+  recruitment       Recruitment          @relation(fields: [recruitmentId], references: [id], onDelete: Cascade)
+  postCode          String
+  postName          String
+  departmentName    String
+  vacancies         Int
+  minAge            Int                  @default(18)
+  maxAge            Int                  @default(45)
+  allowedCategories Json?
+  allowedGenders    Json?
+  isActive          Boolean              @default(true)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  selections        ApplicationJobPost[]
+
+  @@unique([recruitmentId, postCode])
+  @@index([recruitmentId, isActive])
 }
 
 model Application {
@@ -164,6 +186,7 @@ model Application {
   createdAt           DateTime                        @default(now())
   updatedAt           DateTime                        @updatedAt
   districtPreferences ApplicationDistrictPreference[]
+  selectedJobPosts    ApplicationJobPost[]
   documents           ApplicationDocument[]
   payments            Payment[]
   feeWaiver           FeeWaiver?
@@ -171,6 +194,19 @@ model Application {
   @@unique([candidateId, recruitmentId])
   @@index([candidateId])
   @@index([recruitmentId])
+}
+
+model ApplicationJobPost {
+  id              String      @id @default(uuid()) @db.Uuid
+  applicationId   String      @db.Uuid
+  application     Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  jobPostId       String      @db.Uuid
+  jobPost         JobPost     @relation(fields: [jobPostId], references: [id], onDelete: Restrict)
+  preferenceOrder Int         @default(1)
+  createdAt       DateTime    @default(now())
+
+  @@unique([applicationId, jobPostId])
+  @@index([jobPostId])
 }
 
 model ApplicationDistrictPreference {
@@ -287,4 +323,33 @@ model FeeWaiver {
   createdAt         DateTime         @default(now())
 
   @@index([candidateId])
+}
+
+model SimulatorControlState {
+  id                    String   @id
+  failNextSmsCount      Int      @default(0)
+  failNextWhatsappCount Int      @default(0)
+  updatedAt             DateTime @updatedAt
+}
+
+model NotificationSimulationLog {
+  id             String    @id @default(uuid()) @db.Uuid
+  channel        String
+  idempotencyKey String
+  recipient      String
+  candidateId    String?   @db.Uuid
+  applicationId  String?   @db.Uuid
+  eventType      String
+  messageBody    String
+  status         String
+  attempts       Int       @default(1)
+  lastError      String?
+  sentAt         DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([channel, idempotencyKey])
+  @@index([applicationId])
+  @@index([status])
+  @@index([createdAt])
 }

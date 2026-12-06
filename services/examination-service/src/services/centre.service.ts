@@ -8,7 +8,9 @@ import {
 } from '../errors.js';
 import {
   parseAccessibilityFacilities,
+  parseAvailableSessions,
   type AccessibilityFacilities,
+  type CentreSessionConfig,
 } from '../validation.js';
 
 export interface CreateCentreInput {
@@ -19,8 +21,10 @@ export interface CreateCentreInput {
   fullAddress: string;
   totalSeatCapacity: number;
   accessibilityFacilities?: AccessibilityFacilities;
+  availableSessions?: CentreSessionConfig[];
   isActive?: boolean;
   isTestData?: boolean;
+  isSimulation?: boolean;
 }
 
 export interface UpdateCentreInput {
@@ -31,8 +35,10 @@ export interface UpdateCentreInput {
   fullAddress?: string;
   totalSeatCapacity?: number;
   accessibilityFacilities?: AccessibilityFacilities;
+  availableSessions?: CentreSessionConfig[];
   isActive?: boolean;
   isTestData?: boolean;
+  isSimulation?: boolean;
 }
 
 export interface CentreSummaryDto {
@@ -47,8 +53,10 @@ export interface CentreSummaryDto {
   allocatedSeats: number;
   availableCapacity: number;
   accessibilityFacilities: AccessibilityFacilities;
+  availableSessions: CentreSessionConfig[];
   isActive: boolean;
   isTestData: boolean;
+  isSimulation: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -58,6 +66,7 @@ export interface CentreListFilter {
   isActive?: boolean;
   examId?: string;
   includeTest?: boolean;
+  isSimulation?: boolean;
 }
 
 export class CentreService {
@@ -185,8 +194,10 @@ export class CentreService {
       fullAddress: string;
       totalSeatCapacity: number;
       accessibilityFacilities: unknown;
+      availableSessions?: unknown;
       isActive: boolean;
       isTestData: boolean;
+      isSimulation?: boolean;
       createdAt: Date;
       updatedAt: Date;
     },
@@ -204,8 +215,10 @@ export class CentreService {
       allocatedSeats,
       availableCapacity: Math.max(0, centre.totalSeatCapacity - allocatedSeats),
       accessibilityFacilities: parseAccessibilityFacilities(centre.accessibilityFacilities),
+      availableSessions: parseAvailableSessions(centre.availableSessions),
       isActive: centre.isActive,
       isTestData: centre.isTestData,
+      isSimulation: Boolean(centre.isSimulation),
       createdAt: centre.createdAt.toISOString(),
       updatedAt: centre.updatedAt.toISOString(),
     };
@@ -218,6 +231,7 @@ export class CentreService {
     );
 
     const facilities = parseAccessibilityFacilities(input.accessibilityFacilities);
+    const sessions = parseAvailableSessions(input.availableSessions);
 
     try {
       const created = await this.prisma.examinationCentre.create({
@@ -230,8 +244,12 @@ export class CentreService {
           fullAddress: input.fullAddress,
           totalSeatCapacity: input.totalSeatCapacity,
           accessibilityFacilities: facilities as unknown as Prisma.InputJsonValue,
+          ...(sessions.length > 0
+            ? { availableSessions: sessions as unknown as Prisma.InputJsonValue }
+            : {}),
           isActive: input.isActive ?? true,
           isTestData: input.isTestData ?? false,
+          isSimulation: input.isSimulation ?? false,
         },
       });
       return this.toDto(created, 0);
@@ -299,6 +317,13 @@ export class CentreService {
               ) as unknown as Prisma.InputJsonValue)
             : undefined;
 
+        const nextSessions =
+          input.availableSessions !== undefined
+            ? (parseAvailableSessions(
+                input.availableSessions,
+              ) as unknown as Prisma.InputJsonValue)
+            : undefined;
+
         const updated = await tx.examinationCentre.update({
           where: { id },
           data: {
@@ -318,8 +343,12 @@ export class CentreService {
             ...(nextFacilities !== undefined
               ? { accessibilityFacilities: nextFacilities }
               : {}),
+            ...(nextSessions !== undefined
+              ? { availableSessions: nextSessions }
+              : {}),
             ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
             ...(input.isTestData !== undefined ? { isTestData: input.isTestData } : {}),
+            ...(input.isSimulation !== undefined ? { isSimulation: input.isSimulation } : {}),
           },
         });
 
@@ -342,6 +371,7 @@ export class CentreService {
         ...(filter.districtId ? { districtId: filter.districtId } : {}),
         ...(filter.isActive !== undefined ? { isActive: filter.isActive } : {}),
         ...(filter.includeTest ? {} : { isTestData: false }),
+        ...(filter.isSimulation !== undefined ? { isSimulation: filter.isSimulation } : {}),
       },
       orderBy: [{ centreCode: 'asc' }, { id: 'asc' }],
     });

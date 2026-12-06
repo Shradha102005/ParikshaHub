@@ -190,6 +190,7 @@ export const createApplicationSchema = z
     disabilityStatus: z.boolean().optional(),
     requiresScribe: z.boolean().optional(),
     districtPreferences: z.array(districtPreferenceInputSchema).max(3).optional(),
+    selectedPostIds: z.array(uuidSchema).max(20).optional(),
   })
   .strict();
 
@@ -198,5 +199,6 @@ export const updateApplicationSchema = z
     disabilityStatus: z.boolean().optional(),
     requiresScribe: z.boolean().optional(),
     districtPreferences: z.array(districtPreferenceInputSchema).max(3).optional(),
+    selectedPostIds: z.array(uuidSchema).max(20).optional(),
   })
   .strict();

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ApiError,
   api,
+  evalApi,
   examApi,
   type AccessibilityFacilities,
   type AdmitCardCandidateStatus,
@@ -11,6 +12,7 @@ import {
   type ApplicationRecord,
   type CandidateAdmitCardResponse,
   type CandidateAllocationRecord,
+  type CandidateEvaluationResultResponse,
   type PaymentStatus,
   type RazorpayCheckoutConfig,
 } from '../api/client.ts';
@@ -96,6 +98,12 @@ export function ApplicationDetailPage() {
   const [paymentSummary, setPaymentSummary] = useState<ApplicationPaymentSummary | null>(null);
   const [allocation, setAllocation] = useState<CandidateAllocationRecord | null>(null);
   const [admitCardState, setAdmitCardState] = useState<CandidateAdmitCardResponse | null>(null);
+  const [photoUpdateFile, setPhotoUpdateFile] = useState<File | null>(null);
+  const [updatingPhoto, setUpdatingPhoto] = useState(false);
+  const [photoUpdateNotice, setPhotoUpdateNotice] = useState<string | null>(null);
+  const [evalResultState, setEvalResultState] = useState<CandidateEvaluationResultResponse | null>(
+    null,
+  );
   const [refreshingAllocation, setRefreshingAllocation] = useState(false);
   const [refreshingAdmitCard, setRefreshingAdmitCard] = useState(false);
   const [downloadingAdmitCard, setDownloadingAdmitCard] = useState(false);
@@ -172,6 +180,14 @@ export function ApplicationDetailPage() {
       setApplication(appRes.application);
       setPaymentSummary(payRes);
       await loadAllocation(appRes.application);
+      if (appRes.application.status === 'SUBMITTED') {
+        const evalRes = await evalApi
+          .getCandidateResult(appRes.application.id)
+          .catch(() => null);
+        setEvalResultState(evalRes);
+      } else {
+        setEvalResultState(null);
+      }
     } catch (err) {
       setError(err);
     } finally {
@@ -215,6 +231,27 @@ export function ApplicationDetailPage() {
       setError(err);
     } finally {
       setDownloadingAdmitCard(false);
+    }
+  };
+
+  const handlePhotoUpdate = async () => {
+    if (!application || !photoUpdateFile) return;
+    setError(null);
+    setPhotoUpdateNotice(null);
+    setUpdatingPhoto(true);
+    try {
+      const res = await api.updateApplicationPhoto(application.id, photoUpdateFile);
+      setPhotoUpdateFile(null);
+      setPhotoUpdateNotice(
+        res.photoUpdateEventQueued
+          ? 'Photograph updated. Any issued admit card has been invalidated and a replacement card is queued.'
+          : 'Photograph updated.',
+      );
+      await loadData();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setUpdatingPhoto(false);
     }
   };
 
@@ -463,6 +500,20 @@ export function ApplicationDetailPage() {
               </ol>
             )}
 
+            {application.selectedJobPosts && application.selectedJobPosts.length > 0 && (
+              <>
+                <h3>Selected Job Posts</h3>
+                <ol>
+                  {application.selectedJobPosts.map((sp) => (
+                    <li key={sp.id}>
+                      <strong>{sp.jobPost.postCode}</strong> — {sp.jobPost.postName} (
+                      {sp.jobPost.departmentName})
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
+
             <h3>Documents</h3>
             {application.documents.length === 0 ? (
               <p className="muted">No documents uploaded yet.</p>
@@ -508,6 +559,38 @@ export function ApplicationDetailPage() {
                 Back to Dashboard
               </Link>
             </div>
+
+            {application.status === 'SUBMITTED' && (
+              <div
+                style={{
+                  marginTop: '1rem',
+                  paddingTop: '0.85rem',
+                  borderTop: '1px solid #e2e8f0',
+                }}
+              >
+                <h4 style={{ marginTop: 0 }}>Update Photograph (Triggers Admit Card Replacement)</h4>
+                {photoUpdateNotice && (
+                  <div className="alert alert-info" style={{ marginBottom: '0.75rem' }}>
+                    {photoUpdateNotice}
+                  </div>
+                )}
+                <div className="btn-row" style={{ alignItems: 'center' }}>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png"
+                    onChange={(e) => setPhotoUpdateFile(e.target.files?.[0] ?? null)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={!photoUpdateFile || updatingPhoto}
+                    onClick={() => void handlePhotoUpdate()}
+                  >
+                    {updatingPhoto ? 'Updating Photo...' : 'Upload New Photo'}
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -737,6 +820,127 @@ export function ApplicationDetailPage() {
               {refreshingAdmitCard ? 'Refreshing...' : 'Refresh Admit Card Status'}
             </button>
           </div>
+        </div>
+      )}
+
+      {application?.status === 'SUBMITTED' && evalResultState && (
+        <div className="card">
+          <h2>Evaluation & Examination Result</h2>
+          <table className="kv-table" style={{ marginBottom: '1rem' }}>
+            <tbody>
+              <tr>
+                <th>Shift</th>
+                <td>{evalResultState.shiftCode}</td>
+              </tr>
+              <tr>
+                <th>Evaluation Status</th>
+                <td>
+                  <span
+                    className={`badge ${
+                      evalResultState.published ? 'badge-paid' : 'badge-pending'
+                    }`}
+                  >
+                    {evalResultState.processingStatus}
+                  </span>
+                </td>
+              </tr>
+              <tr>
+                <th>Publication Status</th>
+                <td>
+                  {evalResultState.publicationStatus}
+                  {evalResultState.resultVersion ? ` (Result v${evalResultState.resultVersion})` : ''}
+                  {!evalResultState.published && evalResultState.scheduledPublishAt
+                    ? ` — Scheduled for ${new Date(evalResultState.scheduledPublishAt).toLocaleString()}`
+                    : ''}
+                </td>
+              </tr>
+              {evalResultState.published && evalResultState.result && (
+                <>
+                  <tr>
+                    <th>Raw Marks</th>
+                    <td>
+                      <strong>{evalResultState.result.rawMarks}</strong>
+                      {evalResultState.result.maxMarks !== null
+                        ? ` / ${evalResultState.result.maxMarks}`
+                        : ''}
+                      {evalResultState.result.previousRawMarks !== null &&
+                      evalResultState.result.previousRawMarks !== evalResultState.result.rawMarks
+                        ? ` (Previous: ${evalResultState.result.previousRawMarks})`
+                        : ''}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th>Normalised Marks</th>
+                    <td>
+                      <strong>{evalResultState.result.normalisedMarks}</strong>
+                      {evalResultState.result.previousNormalisedMarks !== null &&
+                      evalResultState.result.previousNormalisedMarks !==
+                        evalResultState.result.normalisedMarks
+                        ? ` (Previous: ${evalResultState.result.previousNormalisedMarks})`
+                        : ''}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th>Answer Key & Normalisation Version</th>
+                    <td>
+                      Answer Key v{evalResultState.result.answerKeyVersion} | Normalisation v
+                      {evalResultState.result.normalisationVersion}
+                    </td>
+                  </tr>
+                  <tr>
+                    <th>Question Summary</th>
+                    <td>
+                      Correct: {evalResultState.result.correctCount ?? '—'} | Wrong:{' '}
+                      {evalResultState.result.wrongCount ?? '—'} | Blank:{' '}
+                      {evalResultState.result.blankCount ?? '—'} | Dropped (+1):{' '}
+                      {evalResultState.result.droppedAwardedCount ?? 0}
+                    </td>
+                  </tr>
+                  {evalResultState.result.marksChanged && (
+                    <tr>
+                      <th>Mark Revision Reason</th>
+                      <td>{evalResultState.result.revisionDeltaReason}</td>
+                    </tr>
+                  )}
+                </>
+              )}
+            </tbody>
+          </table>
+
+          {!evalResultState.published && (
+            <div className="alert alert-info">
+              Final marks will become visible once results are officially published after key
+              verification and normalisation.
+            </div>
+          )}
+
+          {evalResultState.published && evalResultState.history.length > 0 && (
+            <div>
+              <h3>Evaluation & Revision Audit Trail</h3>
+              <table className="kv-table">
+                <thead>
+                  <tr>
+                    <th>Event</th>
+                    <th>Key Ver.</th>
+                    <th>Previous</th>
+                    <th>Updated</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {evalResultState.history.map((h, idx) => (
+                    <tr key={`${h.action}-${idx}`}>
+                      <td>{h.action}</td>
+                      <td>{h.answerKeyVersion ?? '—'}</td>
+                      <td>{h.previousRawMarks ?? '—'}</td>
+                      <td>{h.newRawMarks ?? '—'}</td>
+                      <td>{h.reason ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

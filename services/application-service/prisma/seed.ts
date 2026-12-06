@@ -4,10 +4,10 @@ import { seedGeography } from './geography.js';
 const DEFAULT_RECRUITMENT_ID = '11111111-1111-4111-8111-111111111101';
 
 async function main(): Promise<void> {
-  const databaseUrl = process.env.DATABASE_URL ?? process.env.APPLICATION_DATABASE_URL;
-  if (!databaseUrl) {
-    throw new Error('DATABASE_URL or APPLICATION_DATABASE_URL must be set to run seed');
-  }
+  const databaseUrl =
+    process.env.DATABASE_URL ??
+    process.env.APPLICATION_DATABASE_URL ??
+    'postgresql://pariksha_admin:change_me_postgres_password@localhost:5432/application_db?schema=public';
 
   const prisma = new PrismaClient({
     datasources: { db: { url: databaseUrl } },
@@ -44,6 +44,72 @@ async function main(): Promise<void> {
         status: RecruitmentStatus.OPEN,
       },
     });
+
+    const postSeeds = [
+      {
+        postCode: 'POST-ASO-2026',
+        postName: 'Assistant Section Officer',
+        departmentName: 'General Administration Department',
+        vacancies: 200,
+        minAge: 18,
+        maxAge: 44,
+        allowedCategories: null,
+        allowedGenders: null,
+      },
+      {
+        postCode: 'POST-JTO-2026',
+        postName: 'Junior Technical Officer',
+        departmentName: 'Irrigation & CAD Department',
+        vacancies: 150,
+        minAge: 21,
+        maxAge: 38,
+        allowedCategories: ['GENERAL', 'OBC', 'SC', 'ST', 'EWS'],
+        allowedGenders: null,
+      },
+      {
+        postCode: 'POST-RI-RES-2026',
+        postName: 'Revenue Inspector (Reserved Category Drive)',
+        departmentName: 'Revenue Department',
+        vacancies: 100,
+        minAge: 18,
+        maxAge: 40,
+        allowedCategories: ['OBC', 'SC', 'ST', 'EWS'],
+        allowedGenders: null,
+      },
+    ];
+
+    for (const p of postSeeds) {
+      await prisma.jobPost.upsert({
+        where: {
+          recruitmentId_postCode: {
+            recruitmentId: recruitment.id,
+            postCode: p.postCode,
+          },
+        },
+        update: {
+          postName: p.postName,
+          departmentName: p.departmentName,
+          vacancies: p.vacancies,
+          minAge: p.minAge,
+          maxAge: p.maxAge,
+          allowedCategories: p.allowedCategories ?? undefined,
+          allowedGenders: p.allowedGenders ?? undefined,
+          isActive: true,
+        },
+        create: {
+          recruitmentId: recruitment.id,
+          postCode: p.postCode,
+          postName: p.postName,
+          departmentName: p.departmentName,
+          vacancies: p.vacancies,
+          minAge: p.minAge,
+          maxAge: p.maxAge,
+          allowedCategories: p.allowedCategories ?? undefined,
+          allowedGenders: p.allowedGenders ?? undefined,
+          isActive: true,
+        },
+      });
+    }
 
     console.log(
       JSON.stringify({

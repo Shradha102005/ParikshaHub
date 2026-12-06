@@ -91,11 +91,19 @@ export function createCentresRouter(deps: CentresRouterDeps): Router {
         typeof req.query.includeTest === 'string' &&
         req.query.includeTest.trim().toLowerCase() === 'true';
 
+      let isSimulation: boolean | undefined;
+      if (typeof req.query.isSimulation === 'string' && req.query.isSimulation.trim() !== '') {
+        if (req.query.isSimulation === 'true') isSimulation = true;
+        else if (req.query.isSimulation === 'false') isSimulation = false;
+        else throw new BadRequestError('isSimulation query parameter must be "true" or "false"');
+      }
+
       const centres = await deps.centreService.listCentres({
         districtId,
         isActive,
         examId,
         includeTest,
+        isSimulation,
       });
 
       res.status(200).json({ centres });

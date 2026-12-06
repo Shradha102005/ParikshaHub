@@ -18,6 +18,8 @@ export function Layout() {
         </Link>
         <nav className="nav-links" aria-label="Primary Navigation">
           <Link to="/recruitments">Recruitments</Link>
+          <Link to="/admin/admit-cards">Admin Ops</Link>
+          <Link to="/admin/evaluation">Evaluation</Link>
           {user ? (
             <>
               <Link to="/dashboard">Dashboard</Link>

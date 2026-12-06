@@ -1,8 +1,6 @@
 # ParikshaHub
 
-**ParikshaHub** is a distributed examination and recruitment management platform built around isolated microservices, transactional outbox event publishing, RabbitMQ asynchronous messaging, MinIO object storage, and a React + TypeScript frontend.
-
-This repository implements **Phase 1 (Infrastructure & Messaging)** and **Phase 2 (Candidate & Application Management)**.
+**ParikshaHub** is a distributed examination and recruitment management platform built around isolated microservices, transactional outbox event publishing, RabbitMQ asynchronous messaging, MinIO object storage, and a React + TypeScript frontend implementing the full public recruitment lifecycle (Candidate Applications & Job-Post Eligibility, Payments/Razorpay Test Mode, Deterministic Centre Allocation & Auto-Scheduler, Admit Card Generation/Replacement, Scanning Hub Simulation & Raster OMR Processing, Answer-Key Revision & Normalisation, and Department Merit Handoff).
 
 ## Technology Stack
 
@@ -97,20 +95,27 @@ See `.env.example` for the full list. Key Phase 2 additions for `application-ser
 
 ## Docker Startup, Migrations & Seeding
 
-1. Start all infrastructure, backend services (which run `npx prisma migrate deploy` on boot for `application-service`), and workers:
+1. Start the complete platform (Postgres, Redis, RabbitMQ, MinIO, all 3 services with automatic Prisma migrations & seeding, both background workers, and the React frontend at `http://localhost:5173`) with one command:
 
    ```powershell
    docker compose up -d --build
    ```
 
-2. Seed the initial `OPEN` recruitment record (`Combined State Civil & Technical Services Examination 2026`):
+2. (Optional, if running services manually outside Docker) Run idempotent seeding from the host:
 
    ```powershell
-   $env:DATABASE_URL="postgresql://pariksha_admin:change_me_postgres_password@localhost:5432/application_db?schema=public"
    npm run prisma:seed
    ```
 
-   *(Or inside the running container: `docker compose exec application-service npm run prisma:seed`)*
+3. Run full evaluator benchmarks including result-lookup load tests:
+
+   ```powershell
+   npm run load:scanning
+   npm run load:scoring
+   npm run load:results
+   ```
+
+See [docs/demo.md](docs/demo.md) for the step-by-step live demo walkthrough.
 
 3. To run Prisma migrations manually from host against `application_db`:
 
@@ -127,7 +132,7 @@ npm run dev:frontend
 
 The frontend runs at `http://localhost:5173`.
 - Candidate portal routes: `/register`, `/login`, `/dashboard`, `/profile`, `/recruitments`, `/recruitments/:id`, `/applications/:id/edit`, `/applications/:id/documents`, `/applications/:id/review`, `/applications/:id/confirmation`, `/applications/:id`.
-- Phase 1 System Status page: `/status`.
+- Admin & Operator portal routes: `/admin/admit-cards`, `/admin/evaluation`, `/status`.
 
 ## Running Tests
 
@@ -170,7 +175,7 @@ npm run typecheck
 | RabbitMQ AMQP / Management | `amqp://localhost:5672` / `http://localhost:15672` | `5672` / `15672` |
 | MinIO S3 API / Console | `http://localhost:9000` / `http://localhost:9001` | `9000` / `9001` |
 
-See [docs/architecture.md](docs/architecture.md), [docs/api-phase2.md](docs/api-phase2.md), [docs/payments.md](docs/payments.md), [docs/examination-allocation.md](docs/examination-allocation.md), and [docs/admit-cards.md](docs/admit-cards.md) for detailed architecture, database models, outbox design, payment state machine, examination centre allocation, admit card generation, and API documentation.
+See [docs/architecture.md](docs/architecture.md), [docs/solution.md](docs/solution.md), [docs/openapi.yaml](docs/openapi.yaml), [docs/events.md](docs/events.md), [docs/operations.md](docs/operations.md), [docs/omr-template.md](docs/omr-template.md), [docs/api-phase2.md](docs/api-phase2.md), [docs/payments.md](docs/payments.md), [docs/examination-allocation.md](docs/examination-allocation.md), and [docs/admit-cards.md](docs/admit-cards.md) for detailed architecture, database models, outbox design, OMR raster template, event topology, payment state machine, examination centre allocation, admit card generation, and API documentation.
 
 ### Run Mandatory Payment Scenario 1
 
@@ -193,3 +198,37 @@ Demonstrates asynchronous admit-card PDF+QR generation, abrupt mid-batch worker 
 ```powershell
 npm run scenario:4
 ```
+
+### Run Mandatory Scanning Ingestion Scenario 7 & Re-scoring Scenario 10
+
+```powershell
+npm run scenario:7
+npm run scenario:10
+```
+
+### Run Scaled Load Tests
+
+```powershell
+npm run load:scanning
+npm run load:scoring
+npm run load:results
+```
+
+### Scanning Hub Simulator (`npm run simulate:scanning`)
+
+The standalone CLI simulator (`scripts/scanning-hub-simulator.ts`) emulates a remote district OMR scanning hub communicating strictly over HTTP (`Authorization: Hub <apiKey>` — plaintext keys are never logged or written into output).
+
+- **Defaults:** `--shift-code SHIFT-1`, `--batches 1`, `--sheets 3`, `--chunk-size 32768`, `--max-retries 3`, `--base-backoff-ms 40`, `--failure-mode 503`, `--seed 20261206` (auto-provisions an isolated test exam + hub in `--demo` mode when `--hub-api-key`/`--exam-id` are omitted).
+- **Provisioning & Auth (External Hub Mode):** Admin registers a hub via `POST /scanning/hubs` (receiving a one-time `apiKey`) and runs with `--hub-code`, `--hub-api-key`, `--exam-id`, and `--references`:
+  ```powershell
+  npm run simulate:scanning -- "--hub-code" "HUB-HYD-01" "--hub-api-key" "$env:HUB_KEY" "--exam-id" "<EXAM_UUID>" "--references" "PH-2026-0001,PH-2026-0002,PH-2026-0003"
+  ```
+- **Failure-Mode Commands (Note: in PowerShell quote `"--"` arguments or use `simulate:scanning:mixed`):**
+  - Normal raster OMR upload: `npm run simulate:scanning`
+  - Interrupted & resumed chunked upload: `npm run simulate:scanning -- "--demo" "--interrupt-after-chunk" "1"`
+  - Poor-network latency + HTTP 503/timeout/connection retries: `npm run simulate:scanning -- "--demo" "--latency-ms" "25" "--fail-count" "2" "--failure-mode" "mixed" "--max-retries" "3"`
+  - Duplicate batch submission: `npm run simulate:scanning -- "--demo" "--duplicate-batches" "1"`
+  - Unreadable/ambiguous & corrupt PNG sheets -> manual review: `npm run simulate:scanning -- "--demo" "--unreadable" "2" "--corrupt" "1"`
+  - Combined mixed failure scenario: `npm run simulate:scanning:mixed`
+
+The simulator prints a JSON summary (`totalBatches`, `successfulUploads`, `failedUploads`, `interruptedResumedCount`, `duplicateBatchesBlocked`, `networkFailuresInjected`, `totalRetriesPerformed`, and authoritative `backendCounts` for `ingestedSheets`, `manualReviewSheets`, and `failedSheets`). See [docs/demo.md](docs/demo.md) for how to inspect the resulting backend records (`ScanBatch`, `ScanUploadSheet`, `ScanSheetChunk`, `AnswerSheet`, `/scanning/sheets?ingestionStatus=MANUAL_REVIEW_REQUIRED`).

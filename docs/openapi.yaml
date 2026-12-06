@@ -1,0 +1,143 @@
+openapi: 3.0.3
+info:
+  title: ParikshaHub Platform API
+  version: 1.0.0
+  description: >
+    Consolidated OpenAPI specification covering application-service (3001),
+    examination-service (3002), and evaluation-service (3003).
+servers:
+  - url: http://localhost:3001
+    description: application-service
+  - url: http://localhost:3002
+    description: examination-service
+  - url: http://localhost:3003
+    description: evaluation-service
+
+paths:
+  /health:
+    get:
+      summary: Service dependency health probe
+      responses:
+        "200":
+          description: Database, Redis, and RabbitMQ dependencies healthy
+        "503":
+          description: Degraded service health
+
+  /recruitments:
+    get:
+      summary: List open non-test recruitments with active Job Posts
+      responses:
+        "200":
+          description: List of open genuine recruitments
+
+  /recruitments/{id}/eligible-posts:
+    get:
+      summary: Filter active Job Posts eligible for the authenticated candidate profile
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Eligible and ineligible post lists with eligibility reasons
+
+  /applications/{id}/photo-update:
+    post:
+      summary: Replace photograph and queue replacement admit card regeneration if submitted
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Updated document metadata and photoUpdateEventQueued flag
+
+  /simulators/notifications/config:
+    get:
+      summary: Read SMS/WhatsApp failure injection counters (admin secret)
+      responses:
+        "200":
+          description: Simulator configuration
+    post:
+      summary: Configure next N SMS/WhatsApp 503 failures (admin secret)
+      responses:
+        "200":
+          description: Updated simulator configuration
+
+  /simulators/notifications/retry:
+    post:
+      summary: Retry FAILED simulated SMS/WhatsApp deliveries idempotently
+      responses:
+        "200":
+          description: Retry summary
+
+  /allocations/scheduler/tick:
+    post:
+      summary: Run AllocationDeadlineScheduler tick (admin secret)
+      responses:
+        "200":
+          description: Triggered exam IDs and checked count
+
+  /allocations/scheduler/status:
+    get:
+      summary: View deadline scheduler tracking states (admin secret)
+      responses:
+        "200":
+          description: List of ExaminationAllocationState deadlines
+
+  /allocations/reallocate:
+    post:
+      summary: Reallocate displaced candidates, trigger priority replacement admit cards, and notify once
+      responses:
+        "200":
+          description: Reallocation summary and replacementBatch details
+
+  /admit-cards/verify:
+    post:
+      summary: Verify QR payload or admit card number status (VALID / INVALIDATED / NOT_FOUND)
+      responses:
+        "200":
+          description: Verification outcome
+
+  /scanning/batches/{batchId}/sheets:
+    post:
+      summary: Upload single answer sheet (PNG OMR raster or marker) with SHA-256 verification (Hub auth)
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Sheet uploaded and checksum verified
+
+  /scanning/sheets/{sheetId}/manual-review:
+    post:
+      summary: Operator resolves MANUAL_REVIEW_REQUIRED OMR sheet (admin secret)
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Sheet adjudicated and ingested/rejected
+
+  /simulators/department/merit-handoff:
+    post:
+      summary: Dispatch published merit list and selectedJobPosts to Department simulator (admin secret)
+      responses:
+        "200":
+          description: Delivery summary
+        "503":
+          description: Injected temporary unavailability

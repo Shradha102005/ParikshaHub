@@ -16,6 +16,7 @@ import { createAllocationsRouter } from './routes/allocations.routes.js';
 import { createCentresRouter } from './routes/centres.routes.js';
 import { createExaminationsRouter } from './routes/examinations.routes.js';
 import { AdmitCardService } from './services/admit-card.service.js';
+import { AllocationDeadlineScheduler } from './services/allocation-scheduler.js';
 import { AllocationService } from './services/allocation.service.js';
 import { CentreService } from './services/centre.service.js';
 import type { AdmitCardStorage } from './storage/minio.js';
@@ -36,6 +37,9 @@ export interface ExaminationAppDependencies {
   storage?: AdmitCardStorage;
   admitCardBucket?: string;
   onOutboxCreated?: () => void;
+  allocationService?: AllocationService;
+  admitCardService?: AdmitCardService;
+  allocationScheduler?: AllocationDeadlineScheduler;
 }
 
 export function createExaminationApp(deps: ExaminationAppDependencies): Express {
@@ -98,12 +102,34 @@ export function createExaminationApp(deps: ExaminationAppDependencies): Express 
       prisma: deps.prisma,
       applicationClient,
     });
-    const allocationService = new AllocationService({
-      prisma: deps.prisma,
-      logger: deps.logger,
-      applicationClient,
-      defaultRequirePaymentSettlement: deps.defaultRequirePaymentSettlement,
-    });
+    const allocationService =
+      deps.allocationService ??
+      new AllocationService({
+        prisma: deps.prisma,
+        logger: deps.logger,
+        applicationClient,
+        defaultRequirePaymentSettlement: deps.defaultRequirePaymentSettlement,
+      });
+
+    const admitCardService =
+      deps.admitCardService ??
+      new AdmitCardService({
+        prisma: deps.prisma,
+        logger: deps.logger,
+        bucket: deps.admitCardBucket ?? deps.storage?.bucketName ?? 'candidate-documents',
+        onOutboxCreated: deps.onOutboxCreated,
+        applicationClient,
+      });
+
+    const allocationScheduler =
+      deps.allocationScheduler ??
+      new AllocationDeadlineScheduler({
+        prisma: deps.prisma,
+        applicationClient,
+        logger: deps.logger,
+        defaultRequirePaymentSettlement: deps.defaultRequirePaymentSettlement,
+        onOutboxCreated: deps.onOutboxCreated,
+      });
 
     app.use(
       '/centres',
@@ -114,17 +140,13 @@ export function createExaminationApp(deps: ExaminationAppDependencies): Express 
       '/allocations',
       createAllocationsRouter({
         allocationService,
+        admitCardService,
+        allocationScheduler,
+        applicationClient,
         jwtSecret,
         adminSecret,
       }),
     );
-
-    const admitCardService = new AdmitCardService({
-      prisma: deps.prisma,
-      logger: deps.logger,
-      bucket: deps.admitCardBucket ?? deps.storage?.bucketName ?? 'candidate-documents',
-      onOutboxCreated: deps.onOutboxCreated,
-    });
 
     app.use(
       '/admit-cards',

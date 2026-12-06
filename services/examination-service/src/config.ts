@@ -23,6 +23,7 @@ export interface ExaminationServiceConfig {
   minioBucket: string;
   outboxPollIntervalMs: number;
   outboxBatchSize: number;
+  schedulerIntervalMs: number;
 }
 
 export function loadConfig(): ExaminationServiceConfig {
@@ -66,5 +67,6 @@ export function loadConfig(): ExaminationServiceConfig {
     minioBucket: getEnv('MINIO_BUCKET', 'candidate-documents')!,
     outboxPollIntervalMs: getIntEnv('OUTBOX_POLL_INTERVAL_MS', 1000),
     outboxBatchSize: getIntEnv('OUTBOX_BATCH_SIZE', 25),
+    schedulerIntervalMs: getIntEnv('ALLOCATION_SCHEDULER_INTERVAL_MS', 15000),
   };
 }

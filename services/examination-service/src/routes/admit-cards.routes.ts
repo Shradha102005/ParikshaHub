@@ -15,6 +15,7 @@ import {
   recoverAdmitCardJobsSchema,
   triggerAdmitCardGenerationSchema,
   validateBody,
+  verifyAdmitCardSchema,
 } from '../validation.js';
 
 export interface AdmitCardsRouterDeps {
@@ -29,6 +30,20 @@ export function createAdmitCardsRouter(deps: AdmitCardsRouterDeps): Router {
   const guardAdmin = requireAdminSecret(deps.adminSecret);
   const guardCandidate = requireCandidateAuth(deps.jwtSecret);
   const guardCandidateOrAdmin = requireCandidateOrAdmin(deps.jwtSecret, deps.adminSecret);
+
+  // Verifier / Candidate / Admin: Verify QR code or admitCardNumber validity
+  router.post(
+    '/verify',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const input = validateBody(verifyAdmitCardSchema, req.body ?? {});
+        const verification = await deps.admitCardService.verifyAdmitCardQr(input);
+        res.status(200).json(verification);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   // Admin: Trigger asynchronous admit-card generation batch (returns promptly with 202)
   router.post(

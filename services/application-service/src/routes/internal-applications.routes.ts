@@ -8,7 +8,7 @@ import {
   RecruitmentStatus,
   type PrismaClient,
 } from '../../generated/prisma/index.js';
-import { BadGatewayError, NotFoundError, UnauthorizedError } from '../errors.js';
+import { BadGatewayError, ForbiddenError, NotFoundError, UnauthorizedError } from '../errors.js';
 import type { DocumentStorage } from '../storage/minio.js';
 import { parseUuid, validateBody } from '../validation.js';
 
@@ -17,6 +17,8 @@ const createInternalRecruitmentSchema = z
     title: z.string().trim().min(3).max(200),
     description: z.string().trim().min(3).max(1000).optional(),
     totalVacancies: z.number().int().positive().max(100000).optional(),
+    applicationStartDate: z.string().datetime().optional(),
+    applicationEndDate: z.string().datetime().optional(),
     examinationFee: z.number().int().nonnegative().max(100000).optional(),
     status: z.nativeEnum(RecruitmentStatus).optional(),
     isTestData: z.boolean().optional(),
@@ -28,16 +30,54 @@ const updateInternalRecruitmentSchema = z
     title: z.string().trim().min(3).max(200).optional(),
     description: z.string().trim().min(3).max(1000).optional(),
     totalVacancies: z.number().int().positive().max(100000).optional(),
+    applicationStartDate: z.string().datetime().optional(),
+    applicationEndDate: z.string().datetime().optional(),
     examinationFee: z.number().int().nonnegative().max(100000).optional(),
     status: z.nativeEnum(RecruitmentStatus).optional(),
     isTestData: z.boolean().optional(),
   })
   .strict();
 
+const jobPostCreateSchema = z
+  .object({
+    postCode: z
+      .string()
+      .trim()
+      .min(2)
+      .max(60)
+      .transform((v) => v.toUpperCase()),
+    postName: z.string().trim().min(2).max(200),
+    departmentName: z.string().trim().min(2).max(200),
+    vacancies: z.number().int().positive().max(100000),
+    minAge: z.number().int().min(14).max(80).default(18),
+    maxAge: z.number().int().min(14).max(90).default(45),
+    allowedCategories: z.array(z.string().trim().min(1)).nullable().optional(),
+    allowedGenders: z.array(z.string().trim().min(1)).nullable().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict();
+
+const jobPostUpdateSchema = jobPostCreateSchema.partial();
+
 export interface InternalApplicationsRouterDeps {
   prisma: PrismaClient;
   adminSecret: string;
   storage?: DocumentStorage;
+}
+
+function assertAdminRequest(req: Request, expectedSecret: string): void {
+  const secretHeader = req.header('x-admin-secret');
+  if (secretHeader !== undefined) {
+    if (!verifySecret(secretHeader, expectedSecret)) {
+      throw new UnauthorizedError('Valid x-admin-secret header is required');
+    }
+    return;
+  }
+  const auth = req.header('authorization');
+  if (auth && (auth.startsWith('Bearer ') || /^Hub\s+/i.test(auth.trim()))) {
+    throw new ForbiddenError('Candidate or scanning hub credentials cannot access admin operations');
+  }
+  throw new UnauthorizedError('Valid x-admin-secret header is required');
 }
 
 function verifySecret(headerValue: string | undefined, expectedSecret: string): boolean {
@@ -61,9 +101,7 @@ export function createInternalApplicationsRouter(
     '/recruitments',
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        if (!verifySecret(req.header('x-admin-secret'), deps.adminSecret)) {
-          throw new UnauthorizedError('Valid x-admin-secret header is required');
-        }
+        assertAdminRequest(req, deps.adminSecret);
         const input = validateBody(createInternalRecruitmentSchema, req.body);
         const now = new Date();
         const recruitment = await deps.prisma.recruitment.create({
@@ -71,8 +109,12 @@ export function createInternalApplicationsRouter(
             title: input.title,
             description: input.description ?? input.title,
             totalVacancies: input.totalVacancies ?? 100,
-            applicationStartDate: new Date(now.getTime() - 60_000),
-            applicationEndDate: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
+            applicationStartDate: input.applicationStartDate
+              ? new Date(input.applicationStartDate)
+              : new Date(now.getTime() - 60_000),
+            applicationEndDate: input.applicationEndDate
+              ? new Date(input.applicationEndDate)
+              : new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
             examinationFee: input.examinationFee ?? 500,
             status: input.status ?? RecruitmentStatus.OPEN,
             isTestData: input.isTestData ?? false,
@@ -89,9 +131,7 @@ export function createInternalApplicationsRouter(
     '/recruitments',
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        if (!verifySecret(req.header('x-admin-secret'), deps.adminSecret)) {
-          throw new UnauthorizedError('Valid x-admin-secret header is required');
-        }
+        assertAdminRequest(req, deps.adminSecret);
 
         const includeTest =
           typeof req.query.includeTest === 'string' &&
@@ -99,6 +139,9 @@ export function createInternalApplicationsRouter(
 
         const recruitments = await deps.prisma.recruitment.findMany({
           where: includeTest ? {} : { isTestData: false },
+          include: {
+            jobPosts: { orderBy: { postCode: 'asc' } },
+          },
           orderBy: { applicationStartDate: 'desc' },
         });
 
@@ -178,9 +221,7 @@ export function createInternalApplicationsRouter(
     '/recruitments/:id',
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        if (!verifySecret(req.header('x-admin-secret'), deps.adminSecret)) {
-          throw new UnauthorizedError('Valid x-admin-secret header is required');
-        }
+        assertAdminRequest(req, deps.adminSecret);
 
         const id = parseUuid(req.params.id, 'recruitmentId');
         const input = validateBody(updateInternalRecruitmentSchema, req.body);
@@ -198,6 +239,12 @@ export function createInternalApplicationsRouter(
             ...(input.totalVacancies !== undefined
               ? { totalVacancies: input.totalVacancies }
               : {}),
+            ...(input.applicationStartDate !== undefined
+              ? { applicationStartDate: new Date(input.applicationStartDate) }
+              : {}),
+            ...(input.applicationEndDate !== undefined
+              ? { applicationEndDate: new Date(input.applicationEndDate) }
+              : {}),
             ...(input.examinationFee !== undefined
               ? { examinationFee: input.examinationFee }
               : {}),
@@ -214,6 +261,116 @@ export function createInternalApplicationsRouter(
   );
 
   router.get(
+    '/recruitments/:id/posts',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        assertAdminRequest(req, deps.adminSecret);
+        const recruitmentId = parseUuid(req.params.id, 'recruitmentId');
+        const posts = await deps.prisma.jobPost.findMany({
+          where: { recruitmentId },
+          orderBy: { postCode: 'asc' },
+        });
+        res.status(200).json({ posts });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/recruitments/:id/posts',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        assertAdminRequest(req, deps.adminSecret);
+        const recruitmentId = parseUuid(req.params.id, 'recruitmentId');
+        const input = validateBody(jobPostCreateSchema, req.body);
+
+        const recruitment = await deps.prisma.recruitment.findUnique({
+          where: { id: recruitmentId },
+          select: { id: true },
+        });
+        if (!recruitment) {
+          throw new NotFoundError('Recruitment not found');
+        }
+
+        const post = await deps.prisma.jobPost.upsert({
+          where: {
+            recruitmentId_postCode: {
+              recruitmentId,
+              postCode: input.postCode,
+            },
+          },
+          update: {
+            postName: input.postName,
+            departmentName: input.departmentName,
+            vacancies: input.vacancies,
+            minAge: input.minAge,
+            maxAge: input.maxAge,
+            allowedCategories: input.allowedCategories ?? undefined,
+            allowedGenders: input.allowedGenders ?? undefined,
+            ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+          },
+          create: {
+            recruitmentId,
+            postCode: input.postCode,
+            postName: input.postName,
+            departmentName: input.departmentName,
+            vacancies: input.vacancies,
+            minAge: input.minAge,
+            maxAge: input.maxAge,
+            allowedCategories: input.allowedCategories ?? undefined,
+            allowedGenders: input.allowedGenders ?? undefined,
+            isActive: input.isActive ?? true,
+          },
+        });
+        res.status(201).json({ post });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/recruitments/:id/posts/:postId',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        assertAdminRequest(req, deps.adminSecret);
+        const recruitmentId = parseUuid(req.params.id, 'recruitmentId');
+        const postId = parseUuid(req.params.postId, 'postId');
+        const input = validateBody(jobPostUpdateSchema, req.body);
+
+        const existing = await deps.prisma.jobPost.findFirst({
+          where: { id: postId, recruitmentId },
+        });
+        if (!existing) {
+          throw new NotFoundError('Job post not found');
+        }
+
+        const post = await deps.prisma.jobPost.update({
+          where: { id: postId },
+          data: {
+            ...(input.postName !== undefined ? { postName: input.postName } : {}),
+            ...(input.departmentName !== undefined ? { departmentName: input.departmentName } : {}),
+            ...(input.vacancies !== undefined ? { vacancies: input.vacancies } : {}),
+            ...(input.minAge !== undefined ? { minAge: input.minAge } : {}),
+            ...(input.maxAge !== undefined ? { maxAge: input.maxAge } : {}),
+            ...(input.allowedCategories !== undefined
+              ? { allowedCategories: input.allowedCategories ?? undefined }
+              : {}),
+            ...(input.allowedGenders !== undefined
+              ? { allowedGenders: input.allowedGenders ?? undefined }
+              : {}),
+            ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+          },
+        });
+        res.status(200).json({ post });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
     '/applications/submitted',
     async (req: Request, res: Response, next: NextFunction) => {
       try {
@@ -223,6 +380,7 @@ export function createInternalApplicationsRouter(
 
         const rawExamId = req.query.examId;
         const rawApplicationId = req.query.applicationId;
+        const rawReferenceNumber = req.query.referenceNumber;
         const examId =
           typeof rawExamId === 'string' && rawExamId.trim() !== ''
             ? parseUuid(rawExamId.trim(), 'examId')
@@ -231,6 +389,10 @@ export function createInternalApplicationsRouter(
           typeof rawApplicationId === 'string' && rawApplicationId.trim() !== ''
             ? parseUuid(rawApplicationId.trim(), 'applicationId')
             : undefined;
+        const referenceNumber =
+          typeof rawReferenceNumber === 'string' && rawReferenceNumber.trim() !== ''
+            ? rawReferenceNumber.trim().toUpperCase()
+            : undefined;
 
         const applications = await deps.prisma.application.findMany({
           where: {
@@ -238,6 +400,7 @@ export function createInternalApplicationsRouter(
             submittedAt: { not: null },
             ...(examId ? { recruitmentId: examId } : {}),
             ...(applicationId ? { id: applicationId } : {}),
+            ...(referenceNumber ? { referenceNumber } : {}),
           },
           orderBy: [{ submittedAt: 'asc' }, { id: 'asc' }],
           select: {
@@ -432,6 +595,52 @@ export function createInternalApplicationsRouter(
           }
         });
         object.stream.pipe(res);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/applications/:applicationId/summary',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        assertAdminRequest(req, deps.adminSecret);
+        const applicationId = parseUuid(req.params.applicationId, 'applicationId');
+        const app = await deps.prisma.application.findUnique({
+          where: { id: applicationId },
+          include: {
+            candidate: {
+              include: {
+                user: { select: { id: true, email: true, mobile: true } },
+              },
+            },
+            selectedJobPosts: {
+              orderBy: { preferenceOrder: 'asc' },
+              include: { jobPost: true },
+            },
+          },
+        });
+        if (!app) {
+          throw new NotFoundError('Application not found');
+        }
+        res.status(200).json({
+          applicationId: app.id,
+          candidateId: app.candidateId,
+          userId: app.candidate.userId,
+          examId: app.recruitmentId,
+          referenceNumber: app.referenceNumber,
+          fullName: app.candidate.fullName,
+          email: app.candidate.user.email,
+          mobile: app.candidate.user.mobile,
+          selectedJobPosts: app.selectedJobPosts.map((sp) => ({
+            jobPostId: sp.jobPostId,
+            postCode: sp.jobPost.postCode,
+            postName: sp.jobPost.postName,
+            departmentName: sp.jobPost.departmentName,
+            preferenceOrder: sp.preferenceOrder,
+          })),
+        });
       } catch (err) {
         next(err);
       }
